@@ -1,17 +1,20 @@
 """Interfaccia locale per la ricerca informativa nel catalogo PharmaSafe."""
 
 import os
+import re
 import sqlite3
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from statistics import median
 from time import perf_counter
+from urllib.parse import urlsplit
 
 import streamlit as st
 
 from src.database import Database, utc_now
 from src.interfaces import SearchService
-from src.models import CheckName, Drug, VerifiedOffer
+from src.models import CheckName, Drug, Seller, VerifiedOffer
 from src.search.engine import SearchEngine, SearchState, search_state
 from src.ui import education
 
@@ -24,40 +27,89 @@ _CHECK_LABELS = {
 }
 _OUTCOME_LABELS = {"pass": "Superato", "fail": "Negativo", "uncertain": "Incerto"}
 _STYLESHEET = Path(__file__).with_name("style.css")
+_MONEY = re.compile(
+    r"(?i)(?:\b(?:prezzo|price(?:_cents)?|importo)(?:\s+in\s+centesimi)?\s*[:=]\s*"
+    r"|(?:€|\bEUR\b)\s*)\d+(?:[.,]\d+)*\s*(?:€|\bEUR\b)?"
+    r"|\d+(?:[.,]\d+)*\s*(?:€|\bEUR\b|\beuro\b)"
+)
 
 
 def _package(drug: Drug) -> str:
     return f"{drug.dosage} · {drug.formulation} · {drug.package} · AIC {drug.aic}"
 
 
-def _offer(engine: SearchEngine, result: VerifiedOffer) -> None:
+def _web_source(value: str) -> bool:
+    try:
+        url = urlsplit(value)
+        return (
+            url.scheme == "https" and bool(url.hostname)
+            and url.username is None and url.password is None
+            and not url.hostname.rstrip(".").lower().endswith(".invalid")
+            and not any(char.isspace() or char == "\\" for char in value)
+        )
+    except ValueError:
+        return False
+
+
+def _seller_source(seller: Seller, offer_id: str) -> None:
+    if seller.is_simulated:
+        key = f"source:{offer_id}"
+        is_open = st.session_state.get("open_seller_source") == offer_id
+        label = "Chiudi la fonte simulata" if is_open else "Consulta la fonte simulata"
+        st.button(label, key=key, type="primary", on_click=_set_source,
+                  args=(None if is_open else offer_id,))
+        if st.session_state.get("open_seller_source") == offer_id:
+            with st.container(key=f"pharmasafe_source_{offer_id}"):
+                st.markdown("**Scheda della fonte simulata**")
+                st.text(seller.source_url)
+                st.caption(
+                    f"{seller.authorization_reference} · "
+                    f"Acquisita il {seller.source_retrieved_at:%d/%m/%Y %H:%M} UTC"
+                )
+    elif _web_source(seller.source_url):
+        st.link_button("Apri la fonte del venditore ↗", seller.source_url, type="primary")
+    else:
+        st.caption("Collegamento alla fonte non disponibile.")
+
+
+def _set_source(offer_id: str | None) -> None:
+    st.session_state["open_seller_source"] = offer_id
+
+
+def _offer(engine: SearchEngine, drug: Drug, result: VerifiedOffer) -> None:
     offer = result.offer
     seller = engine.seller(offer.seller_id)
     checks = engine.evidence(offer.drug_aic, offer.offer_id)
-    euros, cents = divmod(offer.price_cents, 100)
-    with st.container(border=True):
-        st.subheader(offer.title)
-        st.write(f"**{euros},{cents:02d} €** · {seller.name}")
-        st.success("Offerta conforme ai controlli documentali effettuati" + (
-            " · Simulazione" if offer.is_simulated else ""
-        ))
-        st.text(f"{seller.domain} · AIC {offer.drug_aic}")
-        st.caption(
-            f"Pubblicata il {result.verified_at:%d/%m/%Y %H:%M} UTC · "
-            f"Valida fino al {result.expires_at:%d/%m/%Y %H:%M} UTC"
+    with st.container(border=True, key=f"pharmasafe_offer_{offer.offer_id}"):
+        status = "Controlli superati · demo" if offer.is_simulated else "Controlli superati"
+        st.markdown(
+            '<div class="ps-offer-head"><span class="ps-offer-icon" aria-hidden="true">✓</span>'
+            f'<div><h3>{escape(seller.name)}</h3><span>{escape(seller.domain)}</span></div>'
+            f'<span class="ps-status">{status}</span></div>',
+            unsafe_allow_html=True,
         )
-        if checks:
-            last_check = max(check.checked_at for check in checks)
-            st.caption(f"Ultimo controllo registrato il {last_check:%d/%m/%Y %H:%M} UTC")
-        st.text(f"Fonte venditore: {seller.source_url}")
+        st.subheader(drug.commercial_name)
+        st.caption(f"{drug.dosage} · {drug.package}")
+        _seller_source(seller, offer.offer_id)
+        last_check = max((check.checked_at for check in checks), default=result.verified_at)
+        st.markdown(
+            '<dl class="ps-specs ps-offer-dates">'
+            f'<div><dt>Ultimo controllo</dt><dd>{last_check:%d/%m/%Y %H:%M} UTC</dd></div>'
+            f'<div><dt>Validità documentale</dt><dd>{result.expires_at:%d/%m/%Y %H:%M} UTC</dd></div>'
+            '</dl>',
+            unsafe_allow_html=True,
+        )
         with st.expander("Perché questa offerta viene mostrata?"):
-            st.text(f"Riferimento documentale: {seller.authorization_reference}")
+            st.caption(
+                f"Pubblicata il {result.verified_at:%d/%m/%Y %H:%M} UTC · "
+                f"Riferimento {seller.authorization_reference}"
+            )
             for check in checks:
                 title, description = _CHECK_LABELS[check.check_name]
                 st.markdown(f"**{title}**")
-                st.caption(description if not offer.is_simulated else "Controllo su dati sintetici")
-                st.caption(f"Esito registrato · {_OUTCOME_LABELS[check.status.value]}")
-                st.text(check.details)
+                context = description if not offer.is_simulated else "Controllo su dati sintetici"
+                st.caption(f"{_OUTCOME_LABELS[check.status.value]} · {context}")
+                st.text(_MONEY.sub("[importo omesso]", check.details))
                 st.text(check.evidence_reference)
                 st.caption(
                     f"Controllato il {check.checked_at:%d/%m/%Y %H:%M} UTC · "
@@ -72,6 +124,7 @@ def _submit(query: str) -> None:
 
 def _select_package(aic: str | None) -> None:
     st.session_state["selected_aic"] = aic
+    st.session_state.pop("open_seller_source", None)
 
 
 def _search_results(engine: SearchEngine, search: SearchService, query: str) -> None:
@@ -88,7 +141,7 @@ def _search_results(engine: SearchEngine, search: SearchService, query: str) -> 
             else "Confermi questa confezione?"
         )
         for drug in result.candidates:
-            with st.container(border=True):
+            with st.container(border=True, key=f"pharmasafe_candidate_{drug.aic}"):
                 st.text(drug.commercial_name)
                 st.text(_package(drug))
                 ingredients = ", ".join(engine.ingredients(drug.aic))
@@ -112,14 +165,20 @@ def _search_results(engine: SearchEngine, search: SearchService, query: str) -> 
 
     if st.session_state.get("selected_aic"):
         st.button("Cambia confezione", on_click=_select_package, args=(None,))
-    with st.container(border=True):
+    with st.container(border=True, key="pharmasafe_package"):
         st.header(drug.commercial_name)
-        st.text(_package(drug))
         ingredients = ", ".join(engine.ingredients(drug.aic))
-        if ingredients:
-            st.text(f"Principi attivi: {ingredients}")
-        st.text(f"Fonte catalogo: {drug.source_url}")
-        st.caption(f"Acquisita il {drug.source_retrieved_at:%d/%m/%Y %H:%M} UTC")
+        specs = (
+            ("Principi attivi", ingredients), ("Dosaggio", drug.dosage),
+            ("Formulazione", drug.formulation), ("Confezione", drug.package),
+            ("Codice AIC", drug.aic),
+        )
+        cells = "".join(f"<div><dt>{label}</dt><dd>{escape(value)}</dd></div>"
+                        for label, value in specs if value)
+        st.markdown(f'<dl class="ps-specs">{cells}</dl>', unsafe_allow_html=True)
+        with st.expander("Fonte del catalogo"):
+            st.text(drug.source_url)
+            st.caption(f"Acquisita il {drug.source_retrieved_at:%d/%m/%Y %H:%M} UTC")
         if drug.online_sale_allowed is True:
             st.caption("Vendibilità online ammessa da catalogo")
     if state == SearchState.NOT_ELIGIBLE:
@@ -130,9 +189,9 @@ def _search_results(engine: SearchEngine, search: SearchService, query: str) -> 
     elif state == SearchState.NO_VERIFIED_OFFERS:
         st.info("Nessuna offerta pubblicata con tutti i controlli validi per questa confezione. Il dato riguarda l’indice PharmaSafe.")
     else:
-        st.markdown("**Offerte consultabili**")
+        st.header("Offerte consultabili")
         for offer in result.offers:
-            _offer(engine, offer)
+            _offer(engine, drug, offer)
 
 
 def _date(value: str) -> str:
@@ -226,7 +285,7 @@ def _set_example(query: str) -> None:
 
 
 def _reset_search() -> None:
-    for key in ("search_input", "submitted_query", "selected_aic"):
+    for key in ("search_input", "submitted_query", "selected_aic", "open_seller_source"):
         st.session_state.pop(key, None)
 
 
@@ -246,6 +305,11 @@ class StreamlitSearch:
 def main() -> None:
     st.set_page_config(page_title="PharmaSafe", page_icon="✚", layout="centered")
     st.markdown(f"<style>{_STYLESHEET.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+    st.markdown(
+        '<div class="ps-masthead"><span class="ps-brand-icon" aria-hidden="true">✚</span>'
+        '<strong>PharmaSafe</strong><span>Ricerca farmaceutica</span></div>',
+        unsafe_allow_html=True,
+    )
     page = st.radio(
         "Navigazione", ["Cerca", "Come funziona", "Index Monitor"],
         horizontal=True, label_visibility="collapsed",
@@ -266,9 +330,8 @@ def main() -> None:
             st.button("Torna alla homepage", on_click=_reset_search)
         else:
             st.markdown(
-                '<div class="pharmasafe-hero"><h1>✚ PharmaSafe</h1>'
-                '<p>Safety first, price second.</p>'
-                '<h2>La tua salute merita una ricerca sicura.</h2>'
+                '<div class="pharmasafe-hero"><p class="ps-payoff">Safety first, price second.</p>'
+                '<h1>La tua salute merita una ricerca sicura.</h1>'
                 '<p>Cerca un medicinale e consulta le offerte che hanno superato '
                 'i controlli documentali.</p></div>',
                 unsafe_allow_html=True,
@@ -276,11 +339,12 @@ def main() -> None:
         if "search_input" not in st.session_state:
             st.session_state["search_input"] = st.session_state.get("submitted_query", "")
         with st.form("search", border=False):
-            query = st.text_input(
+            field, action = st.columns([5, 1], vertical_alignment="center")
+            query = field.text_input(
                 "Cerca un medicinale", max_chars=160, label_visibility="collapsed", key="search_input",
                 placeholder="Nome del medicinale, principio attivo o AIC",
             )
-            if st.form_submit_button("Cerca", type="primary"):
+            if action.form_submit_button("Cerca", type="primary"):
                 _submit(query)
 
     try:

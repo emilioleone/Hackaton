@@ -54,6 +54,9 @@ Le schede riportano principio attivo, confezione e fonti. Il pannello
 registrati. **Come funziona** spiega la tripla verifica e rimanda alle fonti
 istituzionali. Le offerte sono ordinate per identificativo del venditore e
 dell'offerta.
+Le schede pubbliche omettono i prezzi in entrambe le modalità. La fonte del
+venditore è in evidenza e apre la scheda locale in demo o il riferimento
+HTTPS disponibile nel database reale.
 
 **Index Monitor** separa offerte acquisite, analizzate, pubblicate, consultabili
 ed escluse, con grafici per esiti ed esclusioni. Le analizzate hanno almeno un

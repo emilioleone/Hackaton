@@ -5,6 +5,7 @@ from streamlit.testing.v1 import AppTest
 from src.database import Database, utc_now
 from src.demo import seed_demo
 from src.models import Drug
+from src.ui import app as frontend
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
 
@@ -35,7 +36,13 @@ def test_ui_disambiguation_and_evidence_without_network(db, monkeypatch):
     assert not app.exception
     assert len(app.subheader) == 1
     assert "SIMULATO" in app.subheader[0].value
-    assert app.expander[0].label == "Perché questa offerta viene mostrata?"
+    assert not any("4,90" in item.value or "€" in item.value for item in [*app.text, *app.markdown])
+    app.button(key="source:demo-pass").click().run()
+    assert any("Scheda della fonte simulata" in item.value for item in app.markdown)
+    assert any("https://registro.invalid/demo/sellers" in item.value for item in app.text)
+    app.button(key="source:demo-pass").click().run()
+    assert not any("Scheda della fonte simulata" in item.value for item in app.markdown)
+    assert any(box.label == "Perché questa offerta viene mostrata?" for box in app.expander)
     assert any("fixture://SIMULATED/demo-pass" in item.value for item in app.text)
     next(b for b in app.button if b.label == "Cambia confezione").click().run()
     app.button(key="package:000000002").click().run()
@@ -107,7 +114,7 @@ def test_ui_pitch_navigation_and_expiration(db, monkeypatch):
     app.button(key="example:DemoAmbra").click().run()
     assert any("A quale confezione" in item.value for item in app.header)
     app.button(key="package:000000012").click().run()
-    assert not app.expander
+    assert not any(box.label == "Perché questa offerta viene mostrata?" for box in app.expander)
     assert any("Nessuna offerta pubblicata" in item.value for item in app.info)
     next(button for button in app.button if button.label == "Torna alla homepage").click().run()
     assert app.text_input[0].value == ""
@@ -131,3 +138,22 @@ def test_ui_invalid_database_explains_error_without_falling_back(tmp_path, monke
     assert not app.exception
     assert not app.warning
     assert any("Database non disponibile o incompatibile" in item.value for item in app.error)
+
+
+def test_real_source_button_targets_documentary_reference(db, monkeypatch):
+    seller = frontend.SearchEngine(db, is_simulated=True).seller("seller-demo")
+    source_url = "https://example.test/registro"
+    seller = seller.model_copy(update={"is_simulated": False, "source_url": source_url})
+    buttons = []
+    monkeypatch.setattr(frontend.st, "caption", lambda *_: None)
+    monkeypatch.setattr(frontend.st, "link_button", lambda label, url, **kwargs: buttons.append(url))
+    frontend._seller_source(seller, "example")
+    frontend._seller_source(seller.model_copy(update={"source_url": "https://registro.invalid/demo"}), "example")
+    assert buttons == [source_url]
+
+
+def test_legacy_evidence_money_is_omitted():
+    details = "Titolo corrispondente; € 4,90, 5.10 EUR, prezzo: 6,50, price_cents=700"
+    sanitized = frontend._MONEY.sub("[importo omesso]", details)
+    assert sanitized.count("[importo omesso]") == 4
+    assert sanitized.startswith("Titolo corrispondente")
