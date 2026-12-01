@@ -1,11 +1,23 @@
+from pathlib import Path
+
 from streamlit.testing.v1 import AppTest
 
-from src.database import utc_now
+from src.database import Database, utc_now
 from src.demo import seed_demo
+from src.models import Drug
+
+APP = Path(__file__).resolve().parents[1] / "app.py"
 
 
-def test_ui_displays_simulated_offer_without_network(db, monkeypatch):
+def search(app, query):
+    app.text_input[0].set_value(query)
+    app.button[0].click()
+    app.run()
+
+
+def test_ui_disambiguation_and_evidence_without_network(db, monkeypatch):
     seed_demo(db, now=utc_now())
+    monkeypatch.setenv("PHARMASAFE_MODE", "demo")
     monkeypatch.setenv("PHARMASAFE_DB", db.path)
 
     def forbidden(*args, **kwargs):
@@ -13,20 +25,74 @@ def test_ui_displays_simulated_offer_without_network(db, monkeypatch):
 
     monkeypatch.setattr("socket.create_connection", forbidden)
     monkeypatch.setattr("requests.sessions.Session.request", forbidden)
-    app = AppTest.from_file("src/ui/app.py").run()
+    app = AppTest.from_file(APP).run()
     assert not app.exception
     assert any("DATI SIMULATI" in w.value for w in app.warning)
-    app.selectbox[0].select_index(0).run()
+    search(app, "DemoCalma")
+    assert not app.subheader
+    assert len([b for b in app.button if b.label == "Esplora confezione"]) == 2
+    app.button(key="package:000000001").click().run()
     assert not app.exception
     assert len(app.subheader) == 1
     assert "SIMULATO" in app.subheader[0].value
-    app.selectbox[0].select_index(1).run()
+    app.button(key="evidence:demo-pass").click().run()
+    assert any("fixture://SIMULATED/demo-pass" in item.value for item in app.text)
+    next(b for b in app.button if b.label == "Cambia confezione").click().run()
+    app.button(key="package:000000002").click().run()
     assert not app.exception
-    assert len(app.subheader) == 0
+    assert not app.subheader
+    assert any("Nessuna offerta pubblicata" in item.value for item in app.info)
+
+
+def test_ui_empty_unknown_ineligible_and_monitor(db, monkeypatch):
+    seed_demo(db, now=utc_now())
+    monkeypatch.setenv("PHARMASAFE_MODE", "demo")
+    monkeypatch.setenv("PHARMASAFE_DB", db.path)
+    app = AppTest.from_file(APP).run()
+    search(app, "")
+    assert any("Inserisci il nome" in item.value for item in app.info)
+    search(app, "000000009")
+    assert any("Nessuna confezione" in item.value for item in app.info)
+    search(app, "000000003")
+    assert not app.subheader
+    assert any("Vendita online non ammessa" in item.value for item in app.error)
+    app.radio[0].set_value("Index Monitor").run(timeout=20)
+    assert not app.exception
+    assert not app.error
+    assert [metric.value for metric in app.metric[:3]] == ["4", "1", "3"]
+    assert any(metric.label == "Latenza mediana di ricerca" for metric in app.metric)
 
 
 def test_ui_missing_database(monkeypatch, tmp_path):
+    monkeypatch.setenv("PHARMASAFE_MODE", "demo")
     monkeypatch.setenv("PHARMASAFE_DB", str(tmp_path / "absent.sqlite3"))
-    app = AppTest.from_file("src/ui/app.py").run()
+    app = AppTest.from_file(APP).run()
     assert not app.exception
     assert any("Database assente" in w.value for w in app.warning)
+
+
+def test_ui_unknown_eligibility_shows_catalogue_only(db, monkeypatch):
+    seed_demo(db, now=utc_now())
+    drug = next(drug for drug in db.list_drugs() if drug.aic == "000000003")
+    db.upsert_drug(Drug.model_validate(drug.model_dump() | {"online_sale_allowed": None}))
+    monkeypatch.setenv("PHARMASAFE_MODE", "demo")
+    monkeypatch.setenv("PHARMASAFE_DB", db.path)
+    app = AppTest.from_file(APP).run()
+    search(app, "000000003")
+    assert not app.exception
+    assert not app.subheader
+    assert any("Informazioni insufficienti" in item.value for item in app.warning)
+
+
+def test_ui_real_mode_reads_an_empty_offline_database(tmp_path, monkeypatch):
+    path = tmp_path / "offline.sqlite3"
+    with Database(path) as db:
+        db.initialize()
+    monkeypatch.setenv("PHARMASAFE_MODE", "real")
+    monkeypatch.setenv("PHARMASAFE_DB", str(path))
+    app = AppTest.from_file(APP).run()
+    app.radio[0].set_value("Index Monitor").run()
+    assert not app.exception
+    assert not app.error
+    assert not app.warning
+    assert [metric.value for metric in app.metric[:3]] == ["0", "0", "0"]

@@ -2,8 +2,8 @@
 
 Infrastruttura iniziale per l'hackathon Codemotion **“Farmaci Online Sicuri – Il clic giusto”**.
 Motore verticale informativo per medicinali e venditori preventivamente verificati.
-Questa fase fornisce contratti, persistenza, fixture e UI minima; i cinque servizi
-di dominio sono interfacce da implementare, non pipeline già operative.
+L'app Streamlit cerca nel catalogo locale e consulta l'indice pubblicato dalla
+pipeline offline.
 
 **La demo usa esclusivamente dati sintetici. Nessun farmaco, venditore, AIC o
 controllo rappresenta un'autorizzazione reale.** Non viene svolto scraping.
@@ -16,14 +16,11 @@ Richiede Python 3.11+ con SQLite/FTS5. Dalla radice della repository, in PowerSh
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m scripts.init_db
 python -m scripts.seed_demo
-$env:PHARMASAFE_DB = "data/processed/demo.sqlite3"
-python -m streamlit run src/ui/app.py --browser.gatherUsageStats false
+streamlit run app.py
 ```
 
-Su Linux/macOS attivare con `source .venv/bin/activate` e impostare la variabile
-con `export PHARMASAFE_DB=data/processed/demo.sqlite3`. Gli altri comandi sono uguali.
+Su Linux/macOS attivare con `source .venv/bin/activate`.
 L'app è disponibile sull'indirizzo locale indicato da Streamlit, normalmente
 `http://localhost:8501`. Per verificare:
 
@@ -38,11 +35,26 @@ DB dedicato e mostra le esclusioni; ripeterlo aggiorna gli snapshot simulati e
 appende nuovi esiti. La validità delle evidenze demo è di 24 ore dall'esecuzione:
 rieseguire il comando per rigenerarle. Non caricare fixture in database reali.
 
-`.env.example` documenta la configurazione; il file `.env` **non è caricato
-automaticamente**. In assenza di variabile, `init_db` usa `pharmasafe.sqlite3`,
-mentre UI e `seed_demo` usano `demo.sqlite3`, entrambi in `data/processed/`.
-La UI non crea il DB e mostra un messaggio se manca. Disattivare la telemetria
-come nel comando sopra mantiene anche l'avvio della demo locale.
+`.env.example` documenta le variabili da esportare nella shell. La modalità
+predefinita è `demo` e usa `data/processed/demo.sqlite3`. Per leggere un database
+popolato dalla pipeline reale, impostare `PHARMASAFE_MODE=real` e, se diverso da
+`data/processed/pharmasafe.sqlite3`, il percorso `PHARMASAFE_DB`. L'app apre il
+file in sola lettura e rifiuta dati incompatibili con la modalità.
+
+Nella demo provare `DemoCalma` per scegliere tra due confezioni,
+`simulatina 100mg 10 compresse` per aprire un risultato specifico,
+`democlma` per il fuzzy e `000000003` per la confezione non vendibile online.
+Prova anche `Cerco la confezione di DemoCalma da 100 milligrammi`.
+Un refuso genera una proposta da confermare prima di accedere alle offerte.
+Le schede riportano principio attivo, confezione e fonti. Le offerte sono
+ordinate per identificativo del venditore e dell'offerta.
+
+**Index Monitor** mostra nomi commerciali distinti, AIC, venditori con offerte
+valide, offerte analizzate e consultabili, esclusioni, cause osservabili,
+aggiornamenti, copertura e latenza misurata nella sessione. Le analizzate
+hanno almeno un controllo registrato. Le escluse sono le analizzate che
+non risultano consultabili. Le non verificabili includono anche offerte
+ancora senza controlli. La copertura è la quota di AIC con offerte valide.
 
 ## Architettura e responsabilità
 
@@ -60,8 +72,9 @@ query → search (catalogo FTS5 + RapidFuzz) → scelta confezione se ambigua
 
 Search e UI non devono acquisire evidenze, contattare venditori, eseguire crawling
 o verifiche documentali. Possono soltanto leggere il catalogo locale e le offerte
-già pubblicate, filtrando gli esiti scaduti. La UI iniziale propone una selectbox
-di confezioni: la ricerca testuale completa è lavoro del modulo search.
+già pubblicate, filtrando gli esiti scaduti. La ricerca usa AIC esatto,
+testo normalizzato, FTS5 e RapidFuzz con selezione esplicita per i risultati
+ambigui o fuzzy.
 
 | Modulo / responsabile | Interfaccia pubblica in `src/interfaces.py` | Lavoro previsto e consegna |
 | --- | --- | --- |
@@ -73,9 +86,24 @@ di confezioni: la ricerca testuale completa è lavoro del modulo search.
 
 Le interfacce sono `typing.Protocol`: non contengono implementazioni né attività
 implicite. Ogni package riesporta il proprio contratto. Nessuno sviluppatore deve
-inventare un formato alternativo per modelli, esiti o tabelle. La composizione dei
-servizi sarà aggiunta quando saranno implementati; la UI attuale usa direttamente
-le letture DB minime, senza fingere di implementare la ricerca completa.
+inventare un formato alternativo per modelli, esiti o tabelle.
+
+### Integrazione con il database reale
+
+L'app usa `Database(path, read_only=True)`, `list_drugs()` e
+`read_verified_offers(aic)`. Legge i metadati locali di catalogo, FTS,
+venditori, evidenze e indice con query SQLite. Le offerte consultabili sono
+quelle restituite da `read_verified_offers()`. La dashboard usa
+i metadati delle offerte grezze per gli aggregati.
+
+Da concordare con il Computer 1, se disponibili nelle fonti:
+
+- Regime di fornitura per AIC con fonte e data di aggiornamento, per
+  distinguere prescrizione, altri blocchi e stato sconosciuto.
+- Evidenze documentali più granulari per validità amministrativa, logo e
+  collegamento alla scheda ministeriale.
+- Motivi strutturati di esclusione e timestamp di completamento del ciclo
+  offline, per riportare le cause effettive e lo stato dell'ultimo import.
 
 ## Contratti condivisi
 
@@ -175,7 +203,7 @@ src/
   crawler/             modulo 2
   verification/        modulo 3
   search/              modulo 4
-  ui/app.py            modulo 5 e UI minima
+  ui/app.py            interfaccia Streamlit invocata da app.py
 scripts/
   init_db.py           inizializzazione DB vuoto
   seed_demo.py         preparazione DB demo
@@ -190,7 +218,7 @@ modifiche ai dati, separazione dati simulati/reali, modello di disambiguazione
 e UI Streamlit con accesso di rete bloccato nel test.
 
 Restano da realizzare i parser e gli adattatori delle fonti ufficiali, il crawler,
-le verifiche documentali effettive, il ranking/query parser e l'integrazione dei
+le verifiche documentali effettive e l'integrazione dei
 cinque servizi. Non sono presenti raccomandazioni terapeutiche, checkout o una
 dimostrazione di conformità normativa. Le dipendenze hanno intervalli di versione:
 prima della distribuzione concordare e versionare un lockfile riproducibile.
