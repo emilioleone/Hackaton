@@ -14,7 +14,7 @@ import streamlit as st
 
 from src.database import Database, utc_now
 from src.interfaces import SearchService
-from src.models import CheckName, Drug, Seller, VerifiedOffer
+from src.models import REQUIRED_CHECKS, CheckName, CheckStatus, Drug, Seller, VerifiedOffer
 from src.search.engine import SearchEngine, SearchState, search_state
 from src.ui import education
 
@@ -76,6 +76,29 @@ def _set_source(offer_id: str | None) -> None:
     st.session_state["open_seller_source"] = offer_id
 
 
+def _shop_link(drug: Drug, seller: Seller, result: VerifiedOffer, checks) -> None:
+    """Collega solo la pagina prodotto dell'offerta pubblicata, mai URL ricostruiti."""
+    offer = result.offer
+    now = utc_now()
+    valid = (
+        not any((drug.is_simulated, seller.is_simulated, offer.is_simulated))
+        and drug.online_sale_allowed is True and seller.authorized is True
+        and offer.drug_aic == drug.aic and offer.seller_id == seller.seller_id
+        and _web_source(offer.url) and urlsplit(offer.url).hostname == seller.domain
+        and result.verified_at <= now < result.expires_at
+        and len(checks) == len(REQUIRED_CHECKS)
+        and {check.check_name for check in checks} == REQUIRED_CHECKS
+        and all(check.status == CheckStatus.PASS and not check.is_simulated
+                and check.offer_id == offer.offer_id and check.subject_hash == result.subject_hash
+                and check.checked_at <= now < check.valid_until for check in checks)
+    )
+    if valid:
+        st.link_button("Vai all’offerta sul sito della farmacia ↗", offer.url, type="primary")
+        st.caption("Confezione selezionata · acquisto sul sito del venditore autorizzato.")
+    elif offer.is_simulated:
+        st.caption("Offerta dimostrativa: nessun collegamento di acquisto reale.")
+
+
 def _offer(engine: SearchEngine, drug: Drug, result: VerifiedOffer) -> None:
     offer = result.offer
     seller = engine.seller(offer.seller_id)
@@ -90,6 +113,7 @@ def _offer(engine: SearchEngine, drug: Drug, result: VerifiedOffer) -> None:
         )
         st.subheader(drug.commercial_name)
         st.caption(f"{drug.dosage} · {drug.package}")
+        _shop_link(drug, seller, result, checks)
         _seller_source(seller, offer.offer_id)
         last_check = max((check.checked_at for check in checks), default=result.verified_at)
         st.markdown(
@@ -196,6 +220,7 @@ def _search_results(engine: SearchEngine, search: SearchService, query: str) -> 
         st.warning("Informazioni insufficienti per stabilire se la vendita online è ammessa.")
     elif state == SearchState.NO_VERIFIED_OFFERS:
         st.info("Nessuna offerta pubblicata con tutti i controlli validi per questa confezione. Il dato riguarda l’indice PharmaSafe.")
+        st.caption("I link agli shop compariranno quando saranno disponibili offerte verificate per questo AIC.")
     else:
         st.header("Offerte consultabili")
         for offer in result.offers:

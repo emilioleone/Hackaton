@@ -159,3 +159,27 @@ def test_legacy_evidence_money_is_omitted():
     sanitized = frontend._MONEY.sub("[importo omesso]", details)
     assert sanitized.count("[importo omesso]") == 4
     assert sanitized.startswith("Titolo corrispondente")
+
+
+def test_shop_link_requires_real_current_verified_offer(db, monkeypatch):
+    engine = frontend.SearchEngine(db, is_simulated=True)
+    result = engine.search("000000001").offers[0]
+    drug = db.get_drug("000000001").model_copy(update={"is_simulated": False})
+    seller = engine.seller("seller-demo").model_copy(update={"is_simulated": False, "domain": "pharmacy.example"})
+    offer = result.offer.model_copy(update={"is_simulated": False, "url": "https://pharmacy.example/product"})
+    result = result.model_copy(update={"offer": offer})
+    checks = tuple(c.model_copy(update={"is_simulated": False}) for c in engine.evidence(drug.aic, offer.offer_id))
+    links = []
+    monkeypatch.setattr(frontend.st, "link_button", lambda label, url, **kwargs: links.append(url))
+    monkeypatch.setattr(frontend.st, "caption", lambda *_: None)
+    monkeypatch.setattr(frontend, "utc_now", lambda: result.verified_at)
+    frontend._shop_link(drug, seller, result, checks)
+    assert links == [offer.url]
+    links.clear()
+    frontend._shop_link(drug.model_copy(update={"online_sale_allowed": False}), seller, result, checks)
+    frontend._shop_link(drug, seller.model_copy(update={"authorized": None}), result, checks)
+    frontend._shop_link(drug, seller, result, checks[:-1])
+    frontend._shop_link(drug, seller.model_copy(update={"domain": "other.example"}), result, checks)
+    frontend._shop_link(drug, seller, result.model_copy(update={"expires_at": result.verified_at}), checks)
+    frontend._shop_link(drug, seller, result.model_copy(update={"offer": offer.model_copy(update={"is_simulated": True})}), checks)
+    assert links == []
