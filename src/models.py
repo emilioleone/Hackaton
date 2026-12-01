@@ -25,9 +25,9 @@ class Model(BaseModel):
 class Drug(Model):
     aic: AIC
     commercial_name: Text
-    dosage: Text
-    formulation: Text
-    package: Text
+    dosage: Text | None = None
+    formulation: Text | None = None
+    package: Text | None = None
     online_sale_allowed: bool | None = None
     source_url: Text
     source_retrieved_at: datetime

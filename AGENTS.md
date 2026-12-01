@@ -8,7 +8,8 @@
 - Fail-safe: dato mancante, errore, esito incerto/scaduto o controllo obbligatorio assente
   impediscono la pubblicazione. Non sostituire controlli con valori predefiniti favorevoli.
 - Usare `Database.publish_offer()` per pubblicare e `read_verified_offers()` per leggere.
-  Le scritture dirette SQL sono riservate a migrazioni/test; non sono API dei moduli.
+  Le scritture dirette SQL sono riservate a migrazioni/test e all'import AIFA batch
+  transazionale in `src/ingestion/aifa.py`; non sono API per Search/UI.
 - Conservare AIC come stringa di 9 cifre, importi in centesimi e date UTC con timezone.
 - Fixture esclusivamente sintetiche, domini `.invalid`, nessuna affermazione di autorizzazione reale.
 - Non mescolare dati demo e dati reali: database separati e flag `is_simulated` coerenti.

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from src.database import Database
+from src.migrations import SCHEMA_VERSION
 
 
 def main() -> None:
@@ -15,7 +16,7 @@ def main() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with Database(path) as db:
         db.initialize()
-    print(f"Schema SQLite v1 pronto: {path}")
+    print(f"Schema SQLite v{SCHEMA_VERSION} pronto: {path}")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from src.database import Database, PublicationError
+from src.migrations import SCHEMA_VERSION
 from src.demo import seed_demo
 from src.models import CheckName, CheckStatus, VerificationCheck
 
@@ -24,7 +25,7 @@ def test_initialization_idempotent_and_fts(tmp_path):
         tables = {r[0] for r in db.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"drugs", "drug_ingredients", "sellers", "raw_offers", "verification_log", "verified_index", "drugs_fts"} <= tables
         assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.read_verified_offers("000000001") == []
 
 

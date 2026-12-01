@@ -1,18 +1,60 @@
--- Schema v1. Le verifiche sono snapshot immutabili legati a subject_hash.
+-- Schema v2. Contratto e migrazione: docs/database_contract.md.
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS aifa_snapshots (
+    snapshot_id TEXT PRIMARY KEY, download_manifest_json TEXT NOT NULL,
+    imported_at TEXT NOT NULL, importer_version TEXT NOT NULL, code_hash TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS drugs (
     aic TEXT PRIMARY KEY CHECK(length(aic)=9 AND aic NOT GLOB '*[^0-9]*'),
-    commercial_name TEXT NOT NULL, dosage TEXT NOT NULL,
-    formulation TEXT NOT NULL, package TEXT NOT NULL,
+    commercial_name TEXT NOT NULL, dosage TEXT,
+    formulation TEXT, package TEXT,
     online_sale_allowed INTEGER CHECK(online_sale_allowed IN (0,1)),
     source_url TEXT NOT NULL, source_retrieved_at TEXT NOT NULL,
-    is_simulated INTEGER NOT NULL CHECK(is_simulated IN (0,1))
+    is_simulated INTEGER NOT NULL CHECK(is_simulated IN (0,1)),
+    normalized_name TEXT, dosage_text TEXT, dosage_value REAL, dosage_unit TEXT,
+    pharmaceutical_form TEXT, package_size REAL, package_unit TEXT,
+    parsing_status TEXT, parsing_notes TEXT,
+    supply_regime_raw TEXT, supply_regime TEXT NOT NULL DEFAULT 'UNKNOWN'
+      CHECK(supply_regime IN ('OTC','SOP','RR','RNR','RMR','RRL','RNRL','OSP','USPL','UNKNOWN')),
+    administrative_status_raw TEXT, administrative_status TEXT NOT NULL DEFAULT 'UNKNOWN'
+      CHECK(administrative_status IN ('Autorizzata','Sospesa','UNKNOWN')),
+    online_eligibility TEXT NOT NULL DEFAULT 'UNKNOWN'
+      CHECK(online_eligibility IN ('ELIGIBLE','NOT_ELIGIBLE','UNKNOWN')),
+    source_snapshot_id TEXT REFERENCES aifa_snapshots(snapshot_id), source_row INTEGER,
+    catalog_active INTEGER NOT NULL DEFAULT 1 CHECK(catalog_active IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS drug_ingredients (
+    id INTEGER PRIMARY KEY,
     drug_aic TEXT NOT NULL REFERENCES drugs(aic),
     ingredient TEXT NOT NULL, strength TEXT,
-    PRIMARY KEY(drug_aic, ingredient)
+    ingredient_normalized TEXT, quantity TEXT, unit TEXT,
+    source_snapshot_id TEXT REFERENCES aifa_snapshots(snapshot_id), source_row INTEGER,
+    UNIQUE(source_snapshot_id,source_row)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_ingredients_manual ON drug_ingredients(drug_aic,ingredient)
+    WHERE source_snapshot_id IS NULL;
+CREATE INDEX IF NOT EXISTS ix_ingredients_drug ON drug_ingredients(drug_aic,ingredient);
+CREATE INDEX IF NOT EXISTS ix_ingredients_name ON drug_ingredients(ingredient);
+CREATE INDEX IF NOT EXISTS ix_ingredients_normalized ON drug_ingredients(ingredient_normalized,drug_aic);
+CREATE INDEX IF NOT EXISTS ix_drugs_name ON drugs(commercial_name);
+CREATE INDEX IF NOT EXISTS ix_drugs_normalized ON drugs(normalized_name);
+CREATE INDEX IF NOT EXISTS ix_drugs_supply ON drugs(supply_regime);
+CREATE INDEX IF NOT EXISTS ix_drugs_eligibility ON drugs(online_eligibility,catalog_active);
+CREATE TABLE IF NOT EXISTS aifa_drugs_raw (
+    snapshot_id TEXT NOT NULL REFERENCES aifa_snapshots(snapshot_id), source_row INTEGER NOT NULL,
+    aic TEXT NOT NULL, raw_json TEXT NOT NULL, PRIMARY KEY(snapshot_id,source_row)
+);
+CREATE TABLE IF NOT EXISTS aifa_pa_raw (
+    snapshot_id TEXT NOT NULL REFERENCES aifa_snapshots(snapshot_id), source_row INTEGER NOT NULL,
+    aic TEXT NOT NULL, ingredient TEXT, quantity TEXT, unit TEXT,
+    matched INTEGER NOT NULL CHECK(matched IN (0,1)), raw_json TEXT NOT NULL,
+    PRIMARY KEY(snapshot_id,source_row)
+);
+CREATE INDEX IF NOT EXISTS ix_aifa_pa_reconciliation ON aifa_pa_raw(snapshot_id,matched,aic);
+CREATE TABLE IF NOT EXISTS aifa_build (
+    id INTEGER PRIMARY KEY CHECK(id=1), snapshot_id TEXT NOT NULL REFERENCES aifa_snapshots(snapshot_id),
+    built_at TEXT NOT NULL, importer_version TEXT NOT NULL, code_hash TEXT NOT NULL, summary_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sellers (
     seller_id TEXT PRIMARY KEY, name TEXT NOT NULL, domain TEXT NOT NULL,
@@ -94,4 +136,4 @@ END;
 CREATE TRIGGER IF NOT EXISTS check_immutable_delete BEFORE DELETE ON verification_log BEGIN
     SELECT RAISE(ABORT,'verification_log is append-only');
 END;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from src.migrations import initialize_schema
+
 from src.models import (
     REQUIRED_CHECKS, CheckStatus, Drug, DrugIngredient, RawOffer, Seller,
     VerificationCheck, VerifiedOffer,
@@ -49,11 +51,8 @@ class Database:
         self.connection.close()
 
     def initialize(self) -> None:
-        """Crea schema v1 idempotente; richiede SQLite con FTS5. Nessun download."""
-        version = self.connection.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1):
-            raise RuntimeError(f"Schema non supportato: {version}")
-        self.connection.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        """Crea v2 o migra v1 atomicamente; richiede FTS5. Nessun download."""
+        initialize_schema(self.connection)
 
     def _upsert(self, table: str, model, key: tuple[str, ...]) -> None:
         data = model.model_dump(mode="json")
@@ -71,7 +70,13 @@ class Database:
         self._upsert("drugs", drug, ("aic",))
 
     def upsert_ingredient(self, ingredient: DrugIngredient) -> None:
-        self._upsert("drug_ingredients", ingredient, ("drug_aic", "ingredient"))
+        # Compatibilità della vecchia API: solo record manuali, non righe AIFA.
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO drug_ingredients(drug_aic,ingredient,strength) VALUES (?,?,?)
+                ON CONFLICT(drug_aic,ingredient) WHERE source_snapshot_id IS NULL
+                DO UPDATE SET strength=excluded.strength
+            """, (ingredient.drug_aic, ingredient.ingredient, ingredient.strength))
 
     def upsert_seller(self, seller: Seller) -> None:
         self._upsert("sellers", seller, ("seller_id",))
@@ -80,20 +85,27 @@ class Database:
         self._upsert("raw_offers", offer, ("offer_id",))
 
     def list_drugs(self) -> list[Drug]:
+        active = " WHERE catalog_active=1" if self.connection.execute("PRAGMA user_version").fetchone()[0] >= 2 else ""
         return [Drug.model_validate(dict(r)) for r in self.connection.execute(
-            "SELECT * FROM drugs ORDER BY commercial_name, aic")]
+            f"SELECT {','.join(Drug.model_fields)} FROM drugs{active} ORDER BY commercial_name, aic")]
+
+    def get_drug(self, aic: str) -> Drug | None:
+        row = self.connection.execute(
+            f"SELECT {','.join(Drug.model_fields)} FROM drugs WHERE aic=?", (aic,)).fetchone()
+        return Drug.model_validate(dict(row)) if row else None
 
     def _context(self, offer_id: str) -> tuple[RawOffer, Drug, Seller, list[DrugIngredient]]:
         row = self.connection.execute("SELECT * FROM raw_offers WHERE offer_id=?", (offer_id,)).fetchone()
         if row is None:
             raise PublicationError("Offerta inesistente")
         offer = RawOffer.model_validate(dict(row))
-        drug = Drug.model_validate(dict(self.connection.execute(
-            "SELECT * FROM drugs WHERE aic=?", (offer.drug_aic,)).fetchone()))
+        drug = self.get_drug(offer.drug_aic)
+        if drug is None:
+            raise PublicationError("Confezione inesistente")
         seller = Seller.model_validate(dict(self.connection.execute(
             "SELECT * FROM sellers WHERE seller_id=?", (offer.seller_id,)).fetchone()))
         ingredients = [DrugIngredient.model_validate(dict(r)) for r in self.connection.execute(
-            "SELECT * FROM drug_ingredients WHERE drug_aic=? ORDER BY ingredient", (drug.aic,))]
+            "SELECT drug_aic,ingredient,strength FROM drug_ingredients WHERE drug_aic=? ORDER BY ingredient,strength", (drug.aic,))]
         return offer, drug, seller, ingredients
 
     def subject_hash(self, offer_id: str) -> str:
@@ -119,6 +131,8 @@ class Database:
             raise PublicationError("Dati simulati e reali mescolati")
         if drug.online_sale_allowed is not True or seller.authorized is not True:
             raise PublicationError("Autorizzazione o vendibilità mancanti/negative")
+        if not all((drug.dosage, drug.formulation, drug.package)):
+            raise PublicationError("Dati della confezione incompleti")
         if not seller.authorization_reference or not seller.authorization_reference.strip():
             raise PublicationError("Riferimento autorizzazione mancante")
         if not ingredients:
