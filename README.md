@@ -65,7 +65,7 @@ di confezioni: la ricerca testuale completa è lavoro del modulo search.
 
 | Modulo / responsabile | Interfaccia pubblica in `src/interfaces.py` | Lavoro previsto e consegna |
 | --- | --- | --- |
-| 1 — `src/ingestion` | `IngestionService.load_drugs(source: Path)` → `(Sequence[Drug], Sequence[DrugIngredient])`; `load_sellers(source: Path)` → `Sequence[Seller]` | Acquisizione offline di snapshot ufficiali, parsing e normalizzazione con provenienza; scrittura catalogo tramite DB. |
+| 1 — `src/ingestion` | `IngestionService.fetch_snapshot(source_url, destination)` → `Path`; `load_drugs(source: Path)` → `(Sequence[Drug], Sequence[DrugIngredient])`; `load_sellers(source: Path)` → `Sequence[Seller]` | Acquisizione offline di snapshot ufficiali, parsing e normalizzazione con provenienza; scrittura catalogo tramite DB. |
 | 2 — `src/crawler` | `CrawlerService.crawl(seller, drugs)` → `Iterable[RawOffer]` | Crawling offline dei cataloghi ammessi; estrazione offerte, gestione limiti/errori; nessuna pubblicazione. |
 | 3 — `src/verification` | `VerificationService.verify(offer, drug, ingredients, seller, *, subject_hash, now)` → `Sequence[VerificationCheck]` | Verifiche documentali offline, evidenze, scadenze ed esiti. Registra gli esiti e chiede al DB di pubblicare. |
 | 4 — `src/search` | `SearchService.search(query, *, selected_aic=None)` → `SearchResult` | Interpretazione nome, principio attivo, AIC, dosaggio, formulazione e confezione; FTS5/RapidFuzz; disambiguazione obbligatoria se ambigua. |
@@ -161,6 +161,7 @@ di aggiornamento reali sono responsabilità della pipeline offline futura.
 
 ```text
 requirements.txt, README.md, AGENTS.md, .gitignore, .env.example, pytest.ini
+.streamlit/config.toml  telemetria Streamlit disabilitata
 data/
   raw/                 snapshot ufficiali originali (non versionati)
   processed/           database e dati derivati (non versionati)
@@ -200,3 +201,10 @@ non eseguibile. Per le verifiche è stato predisposto un runtime portabile local
 Python 3.12.8 in `.runtime/` (ignorato da Git). Se ancora presente, i comandi
 possono essere eseguiti sostituendo `python` con `.\.runtime\python\python.exe`.
 Per lo sviluppo ordinario usare l'ambiente virtuale descritto sopra.
+
+Verifica iniziale completata il 1 dicembre 2026 con Python 3.12.8 e SQLite 3.45.3:
+**41 test superati** (`python -m pytest -q`), inizializzazione DB eseguita due volte,
+seed con 1 offerta pubblicata e 3 escluse, `pip check` senza conflitti. Avvio reale
+Streamlit verificato in modalità headless: endpoint locale di salute HTTP 200 `ok`;
+il processo di prova è stato terminato. I test AppTest verificano anche selezione
+della confezione, rendering dell'offerta e assenza di offerte per la seconda confezione.

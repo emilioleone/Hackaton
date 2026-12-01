@@ -171,6 +171,16 @@ class Database:
         Ricontrolla l'integrità dei dati e degli esiti già memorizzati per non esporre record
         scaduti o incoerenti. Non acquisisce nuove evidenze e non pubblica offerte.
         """
+        owns_transaction = not self.connection.in_transaction
+        if owns_transaction:
+            self.connection.execute("BEGIN")
+        try:
+            return self._read_verified_snapshot(drug_aic, now=now)
+        finally:
+            if owns_transaction:
+                self.connection.rollback()  # chiude lo snapshot di sola lettura
+
+    def _read_verified_snapshot(self, drug_aic: str, *, now: datetime | None) -> list[VerifiedOffer]:
         now = now or utc_now()
         timestamp(now)
         rows = self.connection.execute("""

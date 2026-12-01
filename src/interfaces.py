@@ -9,6 +9,10 @@ from src.models import Drug, DrugIngredient, RawOffer, SearchResult, Seller, Ver
 
 
 class IngestionService(Protocol):
+    def fetch_snapshot(self, source_url: str, destination: Path) -> Path:
+        """Offline: acquisisce uno snapshot ufficiale con provenienza; errori espliciti."""
+        ...
+
     def load_drugs(self, source: Path) -> tuple[Sequence[Drug], Sequence[DrugIngredient]]:
         """Offline: normalizza uno snapshot ufficiale locale, mantenendo provenienza e AIC."""
         ...
