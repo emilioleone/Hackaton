@@ -11,7 +11,7 @@ APP = Path(__file__).resolve().parents[1] / "app.py"
 
 def search(app, query):
     app.text_input[0].set_value(query)
-    app.button[0].click()
+    next(button for button in app.button if button.label == "Cerca").click()
     app.run()
 
 
@@ -35,7 +35,7 @@ def test_ui_disambiguation_and_evidence_without_network(db, monkeypatch):
     assert not app.exception
     assert len(app.subheader) == 1
     assert "SIMULATO" in app.subheader[0].value
-    app.button(key="evidence:demo-pass").click().run()
+    assert app.expander[0].label == "Perché questa offerta viene mostrata?"
     assert any("fixture://SIMULATED/demo-pass" in item.value for item in app.text)
     next(b for b in app.button if b.label == "Cambia confezione").click().run()
     app.button(key="package:000000002").click().run()
@@ -96,3 +96,38 @@ def test_ui_real_mode_reads_an_empty_offline_database(tmp_path, monkeypatch):
     assert not app.error
     assert not app.warning
     assert [metric.value for metric in app.metric[:3]] == ["0", "0", "0"]
+
+
+def test_ui_pitch_navigation_and_expiration(db, monkeypatch):
+    seed_demo(db, now=utc_now(), extended=True)
+    monkeypatch.setenv("PHARMASAFE_MODE", "demo")
+    monkeypatch.setenv("PHARMASAFE_DB", db.path)
+    app = AppTest.from_file(APP).run()
+    assert any("La tua salute merita una ricerca sicura." in item.value for item in app.markdown)
+    app.button(key="example:DemoAmbra").click().run()
+    assert any("A quale confezione" in item.value for item in app.header)
+    app.button(key="package:000000012").click().run()
+    assert not app.expander
+    assert any("Nessuna offerta pubblicata" in item.value for item in app.info)
+    next(button for button in app.button if button.label == "Torna alla homepage").click().run()
+    assert app.text_input[0].value == ""
+    app.radio[0].set_value("Come funziona").run()
+    assert any("Come funziona PharmaSafe" in item.value for item in app.header)
+    assert any("Logo identificativo nazionale" in item.value for item in app.markdown)
+    app.radio[0].set_value("Index Monitor").run(timeout=20)
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert metrics["Pubblicate nell’indice"] == "10"
+    assert metrics["Pubblicazioni scadute"] == "3"
+    assert metrics["Consultabili"] == "7"
+    assert not app.exception
+
+
+def test_ui_invalid_database_explains_error_without_falling_back(tmp_path, monkeypatch):
+    path = tmp_path / "unreadable.sqlite3"
+    path.write_text("invalid database", encoding="utf-8")
+    monkeypatch.setenv("PHARMASAFE_MODE", "real")
+    monkeypatch.setenv("PHARMASAFE_DB", str(path))
+    app = AppTest.from_file(APP).run()
+    assert not app.exception
+    assert not app.warning
+    assert any("Database non disponibile o incompatibile" in item.value for item in app.error)

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from rapidfuzz.fuzz import ratio
 
-from src.database import Database, utc_now
+from src.database import Database, timestamp, utc_now
 from src.models import REQUIRED_CHECKS, Drug, SearchResult, Seller, VerificationCheck
 
 
@@ -59,6 +59,12 @@ class IndexStats:
     covered_packages: int
     latest_check: str | None
     reasons: Counter[str]
+    acquired: int
+    published: int
+    expired: int
+    expired_evidence: int
+    outcomes: Counter[str]
+    latest_acquisition: str | None
 
 
 class SearchEngine:
@@ -68,6 +74,8 @@ class SearchEngine:
         self.db = db
         self.mode = is_simulated
         self._now = now
+        if db.connection.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise ValueError("Versione del database incompatibile.")
         for table in ("drugs", "sellers", "raw_offers", "verification_log"):
             if db.connection.execute(
                 f"SELECT 1 FROM {table} WHERE is_simulated != ? LIMIT 1", (self.mode,)
@@ -196,24 +204,33 @@ class SearchEngine:
 
     def index_stats(self) -> IndexStats:
         now = self.now
+        now_sql = timestamp(now)
         connection = self.db.connection
         medicines, packages = connection.execute(
             "SELECT count(DISTINCT commercial_name), count(*) FROM drugs"
         ).fetchone()
+        published, expired = connection.execute(
+            "SELECT count(*), count(CASE WHEN expires_at<=? THEN 1 END) FROM verified_index",
+            (now_sql,),
+        ).fetchone()
         aics = connection.execute(
-            "SELECT DISTINCT r.drug_aic FROM verified_index v JOIN raw_offers r USING(offer_id)"
+            "SELECT DISTINCT r.drug_aic FROM verified_index v JOIN raw_offers r USING(offer_id) "
+            "WHERE v.verified_at<=? AND v.expires_at>?",
+            (now_sql, now_sql),
         ).fetchall()
         offers = [offer.offer for row in aics
                   for offer in self.db.read_verified_offers(row[0], now=now)]
         admitted = {offer.offer_id for offer in offers}
         latest = {}
         last_check = None
+        outcomes = Counter()
         for row in connection.execute(
             "SELECT offer_id, status, checked_at, valid_until FROM verification_log "
             "WHERE id IN (SELECT max(id) FROM verification_log GROUP BY offer_id, check_name)"
         ):
             latest.setdefault(row["offer_id"], []).append(row)
             last_check = max(last_check or row["checked_at"], row["checked_at"])
+            outcomes[row["status"]] += 1
         reasons = Counter()
         for offer_id, checks in latest.items():
             if offer_id in admitted:
@@ -228,10 +245,18 @@ class SearchEngine:
                 reasons["Controlli fuori validità"] += 1
             else:
                 reasons["Offerta fuori indice"] += 1
-        pending = connection.execute("SELECT count(*) FROM raw_offers").fetchone()[0] - len(latest)
+        acquired, latest_acquisition = connection.execute(
+            "SELECT count(*), max(captured_at) FROM raw_offers"
+        ).fetchone()
+        expired_evidence = sum(
+            any(check["valid_until"] <= now_sql for check in checks)
+            for checks in latest.values()
+        )
+        pending = acquired - len(latest)
         return IndexStats(
             medicines, packages, len({offer.seller_id for offer in offers}), len(latest),
             len(admitted), len(latest) - len(admitted),
             reasons["Esiti incerti o incompleti"] + pending,
             len({offer.drug_aic for offer in offers}), last_check, reasons,
+            acquired, published, expired, expired_evidence, outcomes, latest_acquisition,
         )

@@ -10,23 +10,27 @@ from time import perf_counter
 import streamlit as st
 
 from src.database import Database, utc_now
+from src.interfaces import SearchService
 from src.models import CheckName, Drug, VerifiedOffer
 from src.search.engine import SearchEngine, SearchState, search_state
+from src.ui import education
 
 _CHECK_LABELS = {
-    CheckName.SELLER_AUTHORIZATION: "Autorizzazione del venditore",
-    CheckName.DOMAIN_MATCH: "Corrispondenza del dominio",
-    CheckName.DRUG_IDENTITY: "Identità del medicinale",
-    CheckName.ONLINE_SALE_ELIGIBILITY: "Idoneità alla vendita online",
-    CheckName.OFFER_CONSISTENCY: "Coerenza dell’offerta",
+    CheckName.SELLER_AUTHORIZATION: ("Autorizzazione del venditore", "Il registro indica che il venditore è autorizzato."),
+    CheckName.DOMAIN_MATCH: ("Corrispondenza del dominio", "Il sito dell’offerta corrisponde al dominio registrato."),
+    CheckName.DRUG_IDENTITY: ("Identità del medicinale", "L’offerta è associata alla confezione selezionata."),
+    CheckName.ONLINE_SALE_ELIGIBILITY: ("Idoneità alla vendita online", "I dati disponibili consentono la vendita online per questa confezione."),
+    CheckName.OFFER_CONSISTENCY: ("Coerenza dell’offerta", "I dati dell’offerta sono coerenti con la confezione."),
 }
+_OUTCOME_LABELS = {"pass": "Superato", "fail": "Negativo", "uncertain": "Incerto"}
+_STYLESHEET = Path(__file__).with_name("style.css")
 
 
 def _package(drug: Drug) -> str:
     return f"{drug.dosage} · {drug.formulation} · {drug.package} · AIC {drug.aic}"
 
 
-def _offer(engine: SearchEngine, result: VerifiedOffer, *, detail: bool = False) -> None:
+def _offer(engine: SearchEngine, result: VerifiedOffer) -> None:
     offer = result.offer
     seller = engine.seller(offer.seller_id)
     checks = engine.evidence(offer.drug_aic, offer.offer_id)
@@ -34,7 +38,9 @@ def _offer(engine: SearchEngine, result: VerifiedOffer, *, detail: bool = False)
     with st.container(border=True):
         st.subheader(offer.title)
         st.write(f"**{euros},{cents:02d} €** · {seller.name}")
-        st.success("Controlli documentali superati" + (" · Simulazione" if offer.is_simulated else ""))
+        st.success("Offerta conforme ai controlli documentali effettuati" + (
+            " · Simulazione" if offer.is_simulated else ""
+        ))
         st.text(f"{seller.domain} · AIC {offer.drug_aic}")
         st.caption(
             f"Pubblicata il {result.verified_at:%d/%m/%Y %H:%M} UTC · "
@@ -44,27 +50,19 @@ def _offer(engine: SearchEngine, result: VerifiedOffer, *, detail: bool = False)
             last_check = max(check.checked_at for check in checks)
             st.caption(f"Ultimo controllo registrato il {last_check:%d/%m/%Y %H:%M} UTC")
         st.text(f"Fonte venditore: {seller.source_url}")
-        if detail:
-            st.markdown("**Evidenze e fonti documentali**")
+        with st.expander("Perché questa offerta viene mostrata?"):
             st.text(f"Riferimento documentale: {seller.authorization_reference}")
             for check in checks:
-                st.markdown(f"**{_CHECK_LABELS[check.check_name]}**")
-                st.caption(f"Esito registrato · {check.status.value}")
+                title, description = _CHECK_LABELS[check.check_name]
+                st.markdown(f"**{title}**")
+                st.caption(description if not offer.is_simulated else "Controllo su dati sintetici")
+                st.caption(f"Esito registrato · {_OUTCOME_LABELS[check.status.value]}")
                 st.text(check.details)
                 st.text(check.evidence_reference)
                 st.caption(
                     f"Controllato il {check.checked_at:%d/%m/%Y %H:%M} UTC · "
                     f"Valido fino al {check.valid_until:%d/%m/%Y %H:%M} UTC"
                 )
-        else:
-            st.button(
-                "Evidenze e fonti documentali", key=f"evidence:{offer.offer_id}",
-                on_click=_set_detail, args=(offer.offer_id,),
-            )
-
-
-def _set_detail(offer_id: str | None) -> None:
-    st.session_state["detail_offer_id"] = offer_id
 
 
 def _submit(query: str) -> None:
@@ -74,12 +72,11 @@ def _submit(query: str) -> None:
 
 def _select_package(aic: str | None) -> None:
     st.session_state["selected_aic"] = aic
-    _set_detail(None)
 
 
-def _search_results(engine: SearchEngine, query: str) -> None:
+def _search_results(engine: SearchEngine, search: SearchService, query: str) -> None:
     start = perf_counter()
-    result = engine.search(query, selected_aic=st.session_state.get("selected_aic"))
+    result = search.search(query, selected_aic=st.session_state.get("selected_aic"))
     latency = (perf_counter() - start) * 1000
     history = st.session_state.get("search_latency_ms", [])
     st.session_state["search_latency_ms"] = [*history[-99:], latency]
@@ -92,7 +89,7 @@ def _search_results(engine: SearchEngine, query: str) -> None:
         )
         for drug in result.candidates:
             with st.container(border=True):
-                st.markdown(f"**{drug.commercial_name}**")
+                st.text(drug.commercial_name)
                 st.text(_package(drug))
                 ingredients = ", ".join(engine.ingredients(drug.aic))
                 if ingredients:
@@ -123,24 +120,19 @@ def _search_results(engine: SearchEngine, query: str) -> None:
             st.text(f"Principi attivi: {ingredients}")
         st.text(f"Fonte catalogo: {drug.source_url}")
         st.caption(f"Acquisita il {drug.source_retrieved_at:%d/%m/%Y %H:%M} UTC")
+        if drug.online_sale_allowed is True:
+            st.caption("Vendibilità online ammessa da catalogo")
     if state == SearchState.NOT_ELIGIBLE:
-        st.error("Vendita online non ammessa per questa confezione. Per informazioni rivolgiti al medico o al farmacista.")
+        st.error("Vendita online non ammessa per questa confezione secondo il catalogo disponibile.")
+        st.caption("Il motivo specifico del blocco non è documentato nei dati correnti.")
     elif state == SearchState.ELIGIBILITY_UNKNOWN:
         st.warning("Informazioni insufficienti per stabilire se la vendita online è ammessa.")
     elif state == SearchState.NO_VERIFIED_OFFERS:
         st.info("Nessuna offerta pubblicata con tutti i controlli validi per questa confezione. Il dato riguarda l’indice PharmaSafe.")
     else:
-        detail_id = st.session_state.get("detail_offer_id")
-        if detail_id:
-            st.button("Torna alle offerte", on_click=_set_detail, args=(None,))
-            selected = next((offer for offer in result.offers if offer.offer.offer_id == detail_id), None)
-            if selected is None:
-                st.info("L’offerta selezionata non è più consultabile.")
-            else:
-                _offer(engine, selected, detail=True)
-        else:
-            for offer in result.offers:
-                _offer(engine, offer)
+        st.markdown("**Offerte consultabili**")
+        for offer in result.offers:
+            _offer(engine, offer)
 
 
 def _date(value: str) -> str:
@@ -151,23 +143,37 @@ def _monitor(engine: SearchEngine) -> None:
     st.header("Index Monitor")
     stats = engine.index_stats()
     for column, label, count in zip(
-        st.columns(3), ("Analizzate", "Verificate", "Escluse"), (stats.analyzed, stats.admitted, stats.excluded)
+        st.columns(3), ("Analizzate", "Consultabili", "Escluse"), (stats.analyzed, stats.admitted, stats.excluded)
     ):
         column.metric(label, count)
-    st.caption("Le analizzate hanno almeno un controllo. Le escluse sono le analizzate fuori dall’indice consultabile.")
+    st.caption("Le analizzate hanno almeno un controllo. Le escluse sono le analizzate che oggi non risultano consultabili.")
+    for column, label, count in zip(
+        st.columns(3), ("Acquisite", "Pubblicate nell’indice", "Pubblicazioni scadute"),
+        (stats.acquired, stats.published, stats.expired),
+    ):
+        column.metric(label, count)
+    st.caption("Le acquisite sono le offerte grezze. Le pubblicate sono le righe ancora presenti nell’indice, comprese le scadute.")
+    for column, label, count in zip(
+        st.columns(2), ("Fuori dall’indice", "Offerte con evidenze scadute"),
+        (stats.acquired - stats.published, stats.expired_evidence),
+    ):
+        column.metric(label, count)
+    st.caption("Le evidenze scadute sono contate se almeno l’ultimo esito di un controllo è oltre la sua validità.")
     for column, label, count in zip(
         st.columns(3), ("Nomi commerciali", "Confezioni AIC", "Venditori indicizzati"),
         (stats.medicines, stats.packages, stats.sellers),
     ):
         column.metric(label, count)
-    coverage = stats.covered_packages / stats.packages if stats.packages else 0
-    st.metric("Copertura confezioni", f"{coverage:.1%}")
+    coverage = f"{stats.covered_packages / stats.packages:.1%}" if stats.packages else "—"
+    st.metric("Copertura confezioni", coverage)
     st.caption(f"{stats.covered_packages} confezioni con almeno un’offerta valida su {stats.packages}.")
     if stats.analyzed or stats.unverifiable:
         st.metric("Offerte non verificabili", stats.unverifiable)
         st.caption("Include offerte senza controlli e casi con esiti incerti o incompleti.")
     if stats.latest_check:
         st.text(f"Ultimo controllo registrato: {_date(stats.latest_check)}")
+    if stats.latest_acquisition:
+        st.text(f"Ultima acquisizione di un’offerta: {_date(stats.latest_acquisition)}")
     if updated := engine.latest_index_update():
         st.text(f"Ultima pubblicazione nell’indice: {_date(updated)}")
     if stats.reasons:
@@ -175,6 +181,14 @@ def _monitor(engine: SearchEngine) -> None:
         st.bar_chart(
             [{"Motivo": reason, "Offerte": count} for reason, count in sorted(stats.reasons.items())],
             x="Motivo", y="Offerte", color="#00665D", horizontal=True,
+        )
+    if stats.outcomes:
+        st.subheader("Esiti dei controlli")
+        st.caption("Ultimo esito registrato per tipo di controllo e offerta, incluse le offerte fuori indice.")
+        st.bar_chart(
+            [{"Esito": _OUTCOME_LABELS[status], "Controlli": stats.outcomes[status]}
+             for status in _OUTCOME_LABELS],
+            x="Esito", y="Controlli", color="#00665D", horizontal=True,
         )
     if timings := st.session_state.get("search_latency_ms"):
         st.metric("Latenza mediana di ricerca", f"{median(timings):.1f} ms")
@@ -184,9 +198,20 @@ def _monitor(engine: SearchEngine) -> None:
 
 
 def _home(engine: SearchEngine) -> None:
-    st.markdown("Cerca una confezione e consulta le offerte con controlli documentali validi.")
-    for example in engine.examples():
-        st.button(example, key=f"example:{example}", on_click=_set_example, args=(example,))
+    for column, title, description in zip(
+        st.columns(3), ("Medicinale", "Venditore", "Offerta"),
+        ("Identità della confezione e vendibilità online.",
+         "Autorizzazione e corrispondenza del dominio.",
+         "Coerenza dei dati con la confezione selezionata."),
+    ):
+        with column:
+            with st.container(border=True):
+                st.markdown(f"**{title}**")
+                st.caption(description)
+    if examples := engine.examples():
+        st.markdown("**Prova una ricerca**")
+        for column, example in zip(st.columns(len(examples)), examples):
+            column.button(example, key=f"example:{example}", on_click=_set_example, args=(example,))
     if updated := engine.latest_index_update():
         st.caption(f"Ultima pubblicazione nell’indice · {_date(updated)}")
     st.caption(
@@ -200,27 +225,31 @@ def _set_example(query: str) -> None:
     _submit(query)
 
 
+def _reset_search() -> None:
+    for key in ("search_input", "submitted_query", "selected_aic"):
+        st.session_state.pop(key, None)
+
+
+class StreamlitSearch:
+    def __init__(self, catalog: SearchEngine):
+        self.catalog = catalog
+
+    def render(self, search: SearchService) -> None:
+        if query := st.session_state.get("submitted_query"):
+            _search_results(self.catalog, search, query)
+        elif "submitted_query" in st.session_state:
+            st.info("Inserisci il nome del medicinale, il principio attivo o il codice AIC.")
+        else:
+            _home(self.catalog)
+
+
 def main() -> None:
     st.set_page_config(page_title="PharmaSafe", page_icon="✚", layout="centered")
-    st.markdown(
-        """
-        <style>
-        .pharmasafe-hero { text-align: center; padding: clamp(2rem, 8vh, 5rem) 0 1.5rem; }
-        .pharmasafe-hero h1 {
-          color: #00665D; font-size: clamp(2.4rem, 9vw, 4.4rem);
-          letter-spacing: -.065em; padding: 0; line-height: 1.1;
-        }
-        .pharmasafe-hero p { color: #476761; margin: .7rem 0 0; }
-        [data-testid="stTextInput"] input { border-radius: 2rem; padding: .8rem 1rem; }
-        [data-testid="stVerticalBlockBorderWrapper"] { border-radius: 1rem; }
-        [data-testid="stCodeBlock"] pre, [data-testid="stText"] {
-          white-space: pre-wrap; overflow-wrap: anywhere;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
+    st.markdown(f"<style>{_STYLESHEET.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+    page = st.radio(
+        "Navigazione", ["Cerca", "Come funziona", "Index Monitor"],
+        horizontal=True, label_visibility="collapsed",
     )
-    page = st.radio("Navigazione", ["Cerca", "Index Monitor"], horizontal=True, label_visibility="collapsed")
     mode = os.getenv("PHARMASAFE_MODE", "demo")
     if mode not in {"demo", "real"}:
         st.error("Imposta PHARMASAFE_MODE su demo oppure real.")
@@ -229,12 +258,23 @@ def main() -> None:
     path = Path(os.getenv("PHARMASAFE_DB", default_path))
     if mode == "demo":
         st.warning("DATI SIMULATI · Farmaci, venditori e controlli fittizi.")
+    if page == "Come funziona":
+        education.render()
+        return
     if page == "Cerca":
-        st.markdown(
-            '<div class="pharmasafe-hero"><h1>✚ PharmaSafe</h1>'
-            '<p>Safety first, price second</p></div>',
-            unsafe_allow_html=True,
-        )
+        if "submitted_query" in st.session_state:
+            st.button("Torna alla homepage", on_click=_reset_search)
+        else:
+            st.markdown(
+                '<div class="pharmasafe-hero"><h1>✚ PharmaSafe</h1>'
+                '<p>Safety first, price second.</p>'
+                '<h2>La tua salute merita una ricerca sicura.</h2>'
+                '<p>Cerca un medicinale e consulta le offerte che hanno superato '
+                'i controlli documentali.</p></div>',
+                unsafe_allow_html=True,
+            )
+        if "search_input" not in st.session_state:
+            st.session_state["search_input"] = st.session_state.get("submitted_query", "")
         with st.form("search", border=False):
             query = st.text_input(
                 "Cerca un medicinale", max_chars=160, label_visibility="collapsed", key="search_input",
@@ -243,27 +283,22 @@ def main() -> None:
             if st.form_submit_button("Cerca", type="primary"):
                 _submit(query)
 
-    if not path.is_file():
-        st.warning("Database assente. " + (
-            "Esegui python -m scripts.seed_demo." if mode == "demo"
-            else "Configura il percorso del database popolato dalla pipeline offline."
-        ))
-        return
-
     try:
+        if not path.is_file():
+            st.warning("Database assente. " + (
+                "Esegui python -m scripts.seed_demo --extended." if mode == "demo"
+                else "Configura il percorso del database popolato dalla pipeline offline."
+            ))
+            return
         # Un'unica fotografia SQLite per risultati, venditori, fonti e indicatori.
         with Database(path, read_only=True) as db:
             db.connection.execute("BEGIN")
             engine = SearchEngine(db, is_simulated=mode == "demo", now=utc_now())
             if page == "Index Monitor":
                 _monitor(engine)
-            elif st.session_state.get("submitted_query"):
-                _search_results(engine, st.session_state["submitted_query"])
-            elif "submitted_query" in st.session_state:
-                st.info("Inserisci il nome del medicinale, il principio attivo o il codice AIC.")
             else:
-                _home(engine)
-    except (sqlite3.Error, ValueError):
+                StreamlitSearch(engine).render(engine)
+    except (sqlite3.Error, ValueError, OSError):
         st.error("Database non disponibile o incompatibile con la modalità selezionata.")
 
 

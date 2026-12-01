@@ -16,7 +16,7 @@ Richiede Python 3.11+ con SQLite/FTS5. Dalla radice della repository, in PowerSh
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m scripts.seed_demo
+python -m scripts.seed_demo --extended
 streamlit run app.py
 ```
 
@@ -34,6 +34,9 @@ python -m scripts.init_db --db data/processed/check.sqlite3
 DB dedicato e mostra le esclusioni; ripeterlo aggiorna gli snapshot simulati e
 appende nuovi esiti. La validità delle evidenze demo è di 24 ore dall'esecuzione:
 rieseguire il comando per rigenerarle. Non caricare fixture in database reali.
+L'opzione `--extended` aggiunge le fixture del pitch a quelle di base. La demo
+estesa contiene 27 confezioni e 8 venditori simulati. Alcune pubblicazioni di
+esempio sono intenzionalmente scadute.
 
 `.env.example` documenta le variabili da esportare nella shell. La modalità
 predefinita è `demo` e usa `data/processed/demo.sqlite3`. Per leggere un database
@@ -46,15 +49,20 @@ Nella demo provare `DemoCalma` per scegliere tra due confezioni,
 `democlma` per il fuzzy e `000000003` per la confezione non vendibile online.
 Prova anche `Cerco la confezione di DemoCalma da 100 milligrammi`.
 Un refuso genera una proposta da confermare prima di accedere alle offerte.
-Le schede riportano principio attivo, confezione e fonti. Le offerte sono
-ordinate per identificativo del venditore e dell'offerta.
+Le schede riportano principio attivo, confezione e fonti. Il pannello
+**Perché questa offerta viene mostrata?** contiene gli esiti e le evidenze
+registrati. **Come funziona** spiega la tripla verifica e rimanda alle fonti
+istituzionali. Le offerte sono ordinate per identificativo del venditore e
+dell'offerta.
 
-**Index Monitor** mostra nomi commerciali distinti, AIC, venditori con offerte
-valide, offerte analizzate e consultabili, esclusioni, cause osservabili,
-aggiornamenti, copertura e latenza misurata nella sessione. Le analizzate
-hanno almeno un controllo registrato. Le escluse sono le analizzate che
-non risultano consultabili. Le non verificabili includono anche offerte
-ancora senza controlli. La copertura è la quota di AIC con offerte valide.
+**Index Monitor** separa offerte acquisite, analizzate, pubblicate, consultabili
+ed escluse, con grafici per esiti ed esclusioni. Le analizzate hanno almeno un
+controllo registrato. Le pubblicate sono le righe correnti in `verified_index`,
+incluse quelle scadute. Le escluse sono le analizzate fuori dall'insieme
+consultabile. La copertura è la quota di AIC con offerte valide. La latenza
+mostrata è misurata nella sessione corrente. Il benchmark storico sulla demo
+base era di 0,67 ms di mediana e 2,98 ms al 95° percentile su 600 ricerche
+locali del motore.
 
 ## Architettura e responsabilità
 
@@ -96,14 +104,19 @@ venditori, evidenze e indice con query SQLite. Le offerte consultabili sono
 quelle restituite da `read_verified_offers()`. La dashboard usa
 i metadati delle offerte grezze per gli aggregati.
 
-Da concordare con il Computer 1, se disponibili nelle fonti:
+Prima del passaggio ai dati reali, eseguire lo smoke test in sola lettura
+e avviare Streamlit con la configurazione reale:
 
-- Regime di fornitura per AIC con fonte e data di aggiornamento, per
-  distinguere prescrizione, altri blocchi e stato sconosciuto.
-- Evidenze documentali più granulari per validità amministrativa, logo e
-  collegamento alla scheda ministeriale.
-- Motivi strutturati di esclusione e timestamp di completamento del ciclo
-  offline, per riportare le cause effettive e lo stato dell'ultimo import.
+```powershell
+$env:PHARMASAFE_MODE = "real"
+$env:PHARMASAFE_DB = "C:/percorso/pharmasafe.sqlite3"
+python -m scripts.smoke_search
+streamlit run app.py
+```
+
+Il [contratto d'integrazione frontend-backend](docs/frontend_backend_contract.md)
+elenca informazioni, formati e comportamenti da concordare con il Computer 1.
+Un eventuale parser LLM richiede una decisione architetturale condivisa.
 
 ## Contratti condivisi
 

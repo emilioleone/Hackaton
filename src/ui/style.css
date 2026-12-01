@@ -1,0 +1,31 @@
+.block-container {
+  max-width: 62rem;
+  padding-top: clamp(2.5rem, 6vw, 4.5rem);
+}
+.pharmasafe-hero {
+  background: linear-gradient(155deg, #eff9f6, #fff 74%);
+  border: 1px solid #dcece7;
+  border-radius: 1.5rem;
+  padding: clamp(1.5rem, 5vw, 3.5rem) 1rem;
+  text-align: center;
+}
+.pharmasafe-hero h1 {
+  color: #00665d;
+  font-size: clamp(2.4rem, 8vw, 4.3rem);
+  letter-spacing: -.06em;
+  line-height: 1.1;
+  padding: 0;
+}
+.pharmasafe-hero h2 {
+  color: #173b37;
+  font-size: clamp(1.15rem, 4vw, 1.8rem);
+  padding: .8rem 0 .4rem;
+}
+.pharmasafe-hero p { color: #476761; margin: .25rem auto; max-width: 36rem; }
+[data-testid="stTextInput"] input { padding: .8rem 1rem; }
+[data-testid="stForm"] [data-testid="stFormSubmitButton"] button { width: 100%; }
+[data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-testid="stVerticalBlockBorderWrapper"] {
+  border-radius: 1rem;
+  box-shadow: 0 .12rem .45rem #173b370b;
+}
