@@ -1,0 +1,139 @@
+:root {
+  --ps-ink: #143630;
+  --ps-muted: #526e67;
+  --ps-line: #d7e8e2;
+  --ps-teal: #006451;
+  --ps-mint: #e7f6ef;
+}
+.block-container { max-width: 62rem; padding-top: clamp(2.4rem, 5vw, 4rem); }
+.stApp {
+  background: linear-gradient(180deg, #edf7f3, #f8fbfa 27rem, #f8fbfa);
+  color: var(--ps-ink);
+}
+.ps-masthead { display: flex; gap: .65rem; align-items: center; }
+.ps-masthead strong { font-size: 1.25rem; letter-spacing: -.035em; }
+.ps-masthead > span:last-child {
+  margin-left: auto;
+  color: var(--ps-muted);
+  font-size: .86rem;
+}
+.ps-brand-icon, .ps-offer-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 2.45rem;
+  height: 2.45rem;
+  border-radius: .75rem;
+  font-size: 1.1rem;
+  font-weight: 750;
+}
+.ps-brand-icon { background: var(--ps-teal); color: white; }
+.pharmasafe-hero {
+  isolation: isolate;
+  overflow: hidden;
+  position: relative;
+  background: linear-gradient(112deg, #102d26, #0d4d40 74%, #086456);
+  border-radius: 1.35rem;
+  padding: clamp(1.7rem, 5vw, 3.5rem);
+  box-shadow: 0 .75rem 2rem #1436301c;
+}
+.pharmasafe-hero::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -30%;
+  right: -9%;
+  width: min(45vw, 27rem);
+  aspect-ratio: 1;
+  border: 1px solid #a9e3ce60;
+  border-radius: 48%;
+  box-shadow: 0 0 0 2.8rem #a9e3ce14, 0 0 0 5.6rem #a9e3ce0c;
+  transform: rotate(28deg);
+}
+.pharmasafe-hero h1 {
+  color: white;
+  font-size: clamp(2rem, 5.4vw, 3.85rem);
+  letter-spacing: -.055em;
+  line-height: 1.05;
+  max-width: 12em;
+  padding: .35rem 0 .75rem;
+}
+.pharmasafe-hero p { color: #e0f0eb; margin: 0; max-width: 36rem; }
+.pharmasafe-hero .ps-payoff { color: #adf0d7; font-weight: 680; }
+[data-testid="stTextInput"] input { padding: .75rem 1rem; }
+[data-testid="stTextInput"] [data-baseweb="input"] {
+  border: 1px solid #bcd8cf;
+  border-radius: .7rem;
+  background: #fff;
+}
+[data-testid="stFormSubmitButton"] button { width: 100%; min-height: 2.85rem; }
+[data-testid="stText"], [data-testid="stText"] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[class*="st-key-pharmasafe_offer_"], [class*="st-key-pharmasafe_candidate_"],
+.st-key-pharmasafe_package {
+  background: #fff;
+  border-radius: .95rem;
+  box-shadow: 0 .3rem 1.35rem #14363010;
+}
+.ps-offer-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .8rem;
+  border-bottom: 1px solid var(--ps-line);
+  padding: .15rem 0 .95rem;
+}
+.ps-offer-icon { background: var(--ps-mint); color: var(--ps-teal); }
+.ps-offer-head h3 { margin: 0; padding: 0; font-size: 1.18rem; }
+.ps-offer-head div > span { color: var(--ps-muted); font-size: .86rem; overflow-wrap: anywhere; }
+.ps-status {
+  margin-left: auto;
+  color: #0c5844;
+  background: #e6f5ee;
+  border: 1px solid #d0e9dd;
+  padding: .3rem .6rem;
+  border-radius: 99rem;
+  font-size: .78rem;
+  font-weight: 650;
+}
+.ps-specs {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+  gap: .55rem;
+}
+.ps-specs > div {
+  padding: .55rem .7rem;
+  background: #f0f7f4;
+  border-radius: .55rem;
+}
+.ps-specs dt { color: var(--ps-muted); font-size: .76rem; }
+.ps-specs dd { margin: .15rem 0 0; font-weight: 650; font-size: .9rem; }
+[class*="st-key-pharmasafe_source_"] {
+  background: #eaf5f1;
+  border-left: .2rem solid #15856b;
+  border-radius: .55rem;
+  padding: .8rem 1rem;
+}
+[class*="st-key-pharmasafe_source_"] [data-testid="stVerticalBlock"] { gap: .3rem; }
+[class*="st-key-pharmasafe_offer_"] button[kind="primary"],
+[class*="st-key-pharmasafe_offer_"] [data-testid="stLinkButton"] a {
+  border-radius: .55rem;
+  min-height: 2.7rem;
+  font-weight: 650;
+}
+[data-testid="stMetric"] {
+  background: white;
+  border: 1px solid var(--ps-line);
+  border-top: 3px solid #278773;
+  border-radius: .75rem;
+  padding: .65rem .85rem;
+  box-shadow: 0 .25rem .75rem #1436300a;
+}
+@media (max-width: 40rem) {
+  .block-container { padding-inline: 1rem; }
+  .ps-masthead > span:last-child { display: none; }
+  .ps-status { margin-left: 0; }
+}

@@ -17,14 +17,11 @@ Richiede Python 3.11+ con SQLite/FTS5. Dalla radice della repository, in PowerSh
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m scripts.init_db
-python -m scripts.seed_demo
-$env:PHARMASAFE_DB = "data/processed/demo.sqlite3"
-python -m streamlit run src/ui/app.py --browser.gatherUsageStats false
+python -m scripts.seed_demo --extended
+streamlit run app.py
 ```
 
-Su Linux/macOS attivare con `source .venv/bin/activate` e impostare la variabile
-con `export PHARMASAFE_DB=data/processed/demo.sqlite3`. Gli altri comandi sono uguali.
+Su Linux/macOS attivare con `source .venv/bin/activate`.
 L'app è disponibile sull'indirizzo locale indicato da Streamlit, normalmente
 `http://localhost:8501`. Per verificare:
 
@@ -38,12 +35,38 @@ python -m scripts.init_db --db data/processed/check.sqlite3
 DB dedicato e mostra le esclusioni; ripeterlo aggiorna gli snapshot simulati e
 appende nuovi esiti. La validità delle evidenze demo è di 24 ore dall'esecuzione:
 rieseguire il comando per rigenerarle. Non caricare fixture in database reali.
+L'opzione `--extended` aggiunge le fixture del pitch a quelle di base. La demo
+estesa contiene 27 confezioni e 8 venditori simulati. Alcune pubblicazioni di
+esempio sono intenzionalmente scadute.
 
-`.env.example` documenta la configurazione; il file `.env` **non è caricato
-automaticamente**. In assenza di variabile, `init_db` usa `pharmasafe.sqlite3`,
-mentre UI e `seed_demo` usano `demo.sqlite3`, entrambi in `data/processed/`.
-La UI non crea il DB e mostra un messaggio se manca. Disattivare la telemetria
-come nel comando sopra mantiene anche l'avvio della demo locale.
+`.env.example` documenta le variabili da esportare nella shell. La modalità
+predefinita è `demo` e usa `data/processed/demo.sqlite3`. Per leggere un database
+popolato dalla pipeline reale, impostare `PHARMASAFE_MODE=real` e, se diverso da
+`data/processed/pharmasafe.sqlite3`, il percorso `PHARMASAFE_DB`. L'app apre il
+file in sola lettura e rifiuta dati incompatibili con la modalità.
+
+Nella demo provare `DemoCalma` per scegliere tra due confezioni,
+`simulatina 100mg 10 compresse` per aprire un risultato specifico,
+`democlma` per il fuzzy e `000000003` per la confezione non vendibile online.
+Prova anche `Cerco la confezione di DemoCalma da 100 milligrammi`.
+Un refuso genera una proposta da confermare prima di accedere alle offerte.
+Le schede riportano principio attivo, confezione e fonti. Il pannello
+**Perché questa offerta viene mostrata?** contiene gli esiti e le evidenze
+registrati. **Come funziona** spiega la tripla verifica e rimanda alle fonti
+istituzionali. Le offerte sono ordinate per identificativo del venditore e
+dell'offerta.
+Le schede pubbliche omettono i prezzi in entrambe le modalità. La fonte del
+venditore è in evidenza e apre la scheda locale in demo o il riferimento
+HTTPS disponibile nel database reale.
+
+**Index Monitor** separa offerte acquisite, analizzate, pubblicate, consultabili
+ed escluse, con grafici per esiti ed esclusioni. Le analizzate hanno almeno un
+controllo registrato. Le pubblicate sono le righe correnti in `verified_index`,
+incluse quelle scadute. Le escluse sono le analizzate fuori dall'insieme
+consultabile. La copertura è la quota di AIC con offerte valide. La latenza
+mostrata è misurata nella sessione corrente. Il benchmark storico sulla demo
+base era di 0,67 ms di mediana e 2,98 ms al 95° percentile su 600 ricerche
+locali del motore.
 
 ## Architettura e responsabilità
 
@@ -61,8 +84,9 @@ query → search (catalogo FTS5 + RapidFuzz) → scelta confezione se ambigua
 
 Search e UI non devono acquisire evidenze, contattare venditori, eseguire crawling
 o verifiche documentali. Possono soltanto leggere il catalogo locale e le offerte
-già pubblicate, filtrando gli esiti scaduti. La UI iniziale propone una selectbox
-di confezioni: la ricerca testuale completa è lavoro del modulo search.
+già pubblicate, filtrando gli esiti scaduti. La ricerca usa AIC esatto,
+testo normalizzato, FTS5 e RapidFuzz con selezione esplicita per i risultati
+ambigui o fuzzy.
 
 | Modulo / responsabile | Interfaccia pubblica in `src/interfaces.py` | Lavoro previsto e consegna |
 | --- | --- | --- |
@@ -74,9 +98,29 @@ di confezioni: la ricerca testuale completa è lavoro del modulo search.
 
 Le interfacce sono `typing.Protocol`: non contengono implementazioni né attività
 implicite. Ogni package riesporta il proprio contratto. Nessuno sviluppatore deve
-inventare un formato alternativo per modelli, esiti o tabelle. La composizione dei
-servizi sarà aggiunta quando saranno implementati; la UI attuale usa direttamente
-le letture DB minime, senza fingere di implementare la ricerca completa.
+inventare un formato alternativo per modelli, esiti o tabelle.
+
+### Integrazione con il database reale
+
+L'app usa `Database(path, read_only=True)`, `list_drugs()` e
+`read_verified_offers(aic)`. Legge i metadati locali di catalogo, FTS,
+venditori, evidenze e indice con query SQLite. Le offerte consultabili sono
+quelle restituite da `read_verified_offers()`. La dashboard usa
+i metadati delle offerte grezze per gli aggregati.
+
+Prima del passaggio ai dati reali, eseguire lo smoke test in sola lettura
+e avviare Streamlit con la configurazione reale:
+
+```powershell
+$env:PHARMASAFE_MODE = "real"
+$env:PHARMASAFE_DB = "C:/percorso/pharmasafe.sqlite3"
+python -m scripts.smoke_search
+streamlit run app.py
+```
+
+Il [contratto d'integrazione frontend-backend](docs/frontend_backend_contract.md)
+elenca informazioni, formati e comportamenti da concordare con il Computer 1.
+Un eventuale parser LLM richiede una decisione architetturale condivisa.
 
 ## Contratti condivisi
 
@@ -182,7 +226,7 @@ src/
   crawler/             modulo 2
   verification/        modulo 3
   search/              modulo 4
-  ui/app.py            modulo 5 e UI minima
+  ui/app.py            interfaccia Streamlit invocata da app.py
 scripts/
   init_db.py           inizializzazione DB vuoto
   seed_demo.py         preparazione DB demo
