@@ -1,0 +1,202 @@
+# PharmaSafe
+
+Infrastruttura iniziale per l'hackathon Codemotion **“Farmaci Online Sicuri – Il clic giusto”**.
+Motore verticale informativo per medicinali e venditori preventivamente verificati.
+Questa fase fornisce contratti, persistenza, fixture e UI minima; i cinque servizi
+di dominio sono interfacce da implementare, non pipeline già operative.
+
+**La demo usa esclusivamente dati sintetici. Nessun farmaco, venditore, AIC o
+controllo rappresenta un'autorizzazione reale.** Non viene svolto scraping.
+
+## Avvio rapido
+
+Richiede Python 3.11+ con SQLite/FTS5. Dalla radice della repository, in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m scripts.init_db
+python -m scripts.seed_demo
+$env:PHARMASAFE_DB = "data/processed/demo.sqlite3"
+python -m streamlit run src/ui/app.py --browser.gatherUsageStats false
+```
+
+Su Linux/macOS attivare con `source .venv/bin/activate` e impostare la variabile
+con `export PHARMASAFE_DB=data/processed/demo.sqlite3`. Gli altri comandi sono uguali.
+L'app è disponibile sull'indirizzo locale indicato da Streamlit, normalmente
+`http://localhost:8501`. Per verificare:
+
+```powershell
+python -m pytest -q
+python -m scripts.init_db --db data/processed/check.sqlite3
+python -m scripts.init_db --db data/processed/check.sqlite3
+```
+
+`init_db` crea un DB vuoto, senza fixture. `seed_demo` crea schema e fixture in un
+DB dedicato e mostra le esclusioni; ripeterlo aggiorna gli snapshot simulati e
+appende nuovi esiti. La validità delle evidenze demo è di 24 ore dall'esecuzione:
+rieseguire il comando per rigenerarle. Non caricare fixture in database reali.
+
+`.env.example` documenta la configurazione; il file `.env` **non è caricato
+automaticamente**. In assenza di variabile, `init_db` usa `pharmasafe.sqlite3`,
+mentre UI e `seed_demo` usano `demo.sqlite3`, entrambi in `data/processed/`.
+La UI non crea il DB e mostra un messaggio se manca. Disattivare la telemetria
+come nel comando sopra mantiene anche l'avvio della demo locale.
+
+## Architettura e responsabilità
+
+```text
+OFFLINE
+snapshot AIFA + Ministero → ingestion → catalogo farmaci e venditori
+cataloghi autorizzati     → crawler   → raw_offers
+snapshot + evidenze      → verification → verification_log
+                         → Database.publish_offer() → verified_index
+
+ONLINE
+query → search (catalogo FTS5 + RapidFuzz) → scelta confezione se ambigua
+      → read_verified_offers(AIC) → ui
+```
+
+Search e UI non devono acquisire evidenze, contattare venditori, eseguire crawling
+o verifiche documentali. Possono soltanto leggere il catalogo locale e le offerte
+già pubblicate, filtrando gli esiti scaduti. La UI iniziale propone una selectbox
+di confezioni: la ricerca testuale completa è lavoro del modulo search.
+
+| Modulo / responsabile | Interfaccia pubblica in `src/interfaces.py` | Lavoro previsto e consegna |
+| --- | --- | --- |
+| 1 — `src/ingestion` | `IngestionService.load_drugs(source: Path)` → `(Sequence[Drug], Sequence[DrugIngredient])`; `load_sellers(source: Path)` → `Sequence[Seller]` | Acquisizione offline di snapshot ufficiali, parsing e normalizzazione con provenienza; scrittura catalogo tramite DB. |
+| 2 — `src/crawler` | `CrawlerService.crawl(seller, drugs)` → `Iterable[RawOffer]` | Crawling offline dei cataloghi ammessi; estrazione offerte, gestione limiti/errori; nessuna pubblicazione. |
+| 3 — `src/verification` | `VerificationService.verify(offer, drug, ingredients, seller, *, subject_hash, now)` → `Sequence[VerificationCheck]` | Verifiche documentali offline, evidenze, scadenze ed esiti. Registra gli esiti e chiede al DB di pubblicare. |
+| 4 — `src/search` | `SearchService.search(query, *, selected_aic=None)` → `SearchResult` | Interpretazione nome, principio attivo, AIC, dosaggio, formulazione e confezione; FTS5/RapidFuzz; disambiguazione obbligatoria se ambigua. |
+| 5 — `src/ui` | `UIService.render(search: SearchService)` → `None` | UI Streamlit, scelta confezione e offerte, provenienza, scadenza, segnalazione dati simulati. Il punto d'ingresso minimo attuale è `src.ui.app.main()`. |
+
+Le interfacce sono `typing.Protocol`: non contengono implementazioni né attività
+implicite. Ogni package riesporta il proprio contratto. Nessuno sviluppatore deve
+inventare un formato alternativo per modelli, esiti o tabelle. La composizione dei
+servizi sarà aggiunta quando saranno implementati; la UI attuale usa direttamente
+le letture DB minime, senza fingere di implementare la ricerca completa.
+
+## Contratti condivisi
+
+`src/models.py` contiene modelli Pydantic v2 con campi extra vietati:
+
+- `Drug`: confezione identificata da AIC di 9 cifre **in formato stringa**, nome,
+  dosaggio, formulazione, confezione, vendibilità online e provenienza.
+- `DrugIngredient`: AIC, principio attivo e quantità eventuale.
+- `Seller`: identità, hostname, stato/riferimento di autorizzazione e provenienza.
+- `RawOffer`: riferimento a confezione e venditore, URL HTTPS, titolo, prezzo in
+  centesimi, valuta, disponibilità e data acquisizione; i dati mancanti restano tali.
+- `VerificationCheck`: controllo, esito `pass/fail/uncertain`, fingerprint del
+  contesto, evidenza, dettagli, data esecuzione e scadenza.
+- `VerifiedOffer`: offerta pubblicata, fingerprint, data pubblicazione e scadenza.
+- `SearchResult`: query, candidati, confezione selezionata, offerte e richiesta di
+  disambiguazione. Offerte senza confezione o per AIC diversi sono rifiutate.
+
+Date con timezone obbligatoria, normalizzate in UTC nella persistenza. I modelli
+sono immutabili; usare nuovi oggetti validati per gli aggiornamenti. I flag
+`is_simulated` di offerta, medicinale, venditore e controlli devono coincidere.
+Istanziare `VerifiedOffer` non certifica un'offerta e non la pubblica.
+
+### API SQLite
+
+`src/database.py` espone `Database(path, *, read_only=False)` come context manager:
+
+| Metodo | Contratto |
+| --- | --- |
+| `initialize()` | Crea schema v1 idempotente, verifica disponibilità FTS5; nessun download. |
+| `upsert_drug(drug)`, `upsert_ingredient(ingredient)`, `upsert_seller(seller)`, `upsert_raw_offer(offer)` | Scritture offline con FK; gli aggiornamenti invalidano gli indici correlati. |
+| `list_drugs()` | Restituisce confezioni del catalogo locale, senza offerte grezze. |
+| `subject_hash(offer_id)` | SHA-256 del contesto corrente: offerta, medicinale, ingredienti, venditore. |
+| `record_check(check)` | Appende un esito e revoca la precedente pubblicazione dell'offerta. |
+| `publish_offer(offer_id, *, now=None)` | Pubblica atomicamente o solleva `PublicationError`; l'offerta respinta viene rimossa dall'indice. |
+| `read_verified_offers(drug_aic, *, now=None)` | Restituisce solo offerte pubblicate ancora valide; nessuna rete e nessuna scrittura. |
+| `close()` | Chiude la connessione. |
+
+`now` è iniettabile per i test; in esecuzione normale usare il clock UTC del DB.
+`src/schema.sql` definisce le sei tabelle richieste (`drugs`, `drug_ingredients`,
+`sellers`, `raw_offers`, `verification_log`, `verified_index`), indici, trigger di
+revoca e `drugs_fts`. FTS indicizza nome, dosaggio, formulazione, confezione e
+principi attivi. Per AIC usare il confronto esatto sulla chiave `drugs.aic`;
+`aic` in FTS è `UNINDEXED`. Lo storico delle verifiche è append-only: il nuovo
+esito si aggiunge, non sovrascrive quello precedente. Schema versionato tramite
+`PRAGMA user_version=1`; le migrazioni successive devono essere esplicite.
+
+### Pubblicazione fail-safe
+
+Sono obbligatori tutti i controlli in `REQUIRED_CHECKS`:
+
+| Nome | Evidenza che il modulo verification dovrà produrre offline |
+| --- | --- |
+| `seller_authorization` | Presenza e validità del venditore nel registro acquisito. |
+| `domain_match` | Corrispondenza del dominio dell'offerta al dominio autorizzato. |
+| `drug_identity` | Corrispondenza esatta della confezione identificata tramite AIC. |
+| `online_sale_eligibility` | Vendibilità online della specifica confezione secondo fonti ufficiali. |
+| `offer_consistency` | Coerenza dei dati estratti dell'offerta e della confezione. |
+
+Questi nomi definiscono il contratto tecnico; i criteri documentali e le relative
+fonti ufficiali devono essere implementati e validati nel modulo verification.
+Il solo confronto di un URL o un flag non sostituisce le evidenze richieste.
+
+La pubblicazione richiede inoltre prezzo presente, valuta EUR, disponibilità
+positiva, almeno un principio attivo, riferimento di autorizzazione presente,
+flag positivi di autorizzazione/vendibilità e hostname esatto del venditore.
+L'ultimo esito inserito di **ciascuno** dei cinque controlli deve essere `pass`,
+non futuro, non scaduto, sul fingerprint corrente e con flag simulato coerente.
+Un nuovo `fail/uncertain` non viene nascosto da un vecchio `pass`.
+
+La scadenza pubblicata è la minima scadenza dei controlli. Modifiche al contesto
+revocano l'indice e richiedono nuove verifiche. La lettura ricontrolla localmente
+l'integrità dei dati e degli esiti memorizzati per escludere record scaduti o
+incoerenti: non esegue verifiche documentali e non recupera offerte da `raw_offers`.
+
+L'API DB è il punto di pubblicazione condiviso. SQLite non offre isolamento di
+privilegi a livello tabella: chi dispone di accesso SQL arbitrario può aggirare
+l'API. La UI apre il file in sola lettura; in produzione separare processi,
+permessi filesystem e job offline. Le letture difensive non sostituiscono questo
+isolamento. Le TTL di ciascuna fonte, l'acquisizione delle evidenze e le politiche
+di aggiornamento reali sono responsabilità della pipeline offline futura.
+
+## Struttura
+
+```text
+requirements.txt, README.md, AGENTS.md, .gitignore, .env.example, pytest.ini
+data/
+  raw/                 snapshot ufficiali originali (non versionati)
+  processed/           database e dati derivati (non versionati)
+  demo/                fixture JSON e documentazione, esclusivamente simulate
+src/
+  models.py            contratti dati
+  interfaces.py        Protocol dei cinque servizi
+  database.py          API SQLite e pubblicazione
+  schema.sql           schema condiviso v1, FTS5 e revoche
+  demo.py              loader di fixture, estraneo alle verifiche reali
+  ingestion/           modulo 1
+  crawler/             modulo 2
+  verification/        modulo 3
+  search/              modulo 4
+  ui/app.py            modulo 5 e UI minima
+scripts/
+  init_db.py           inizializzazione DB vuoto
+  seed_demo.py         preparazione DB demo
+tests/                 modelli, schema, fail-safe e smoke test UI
+```
+
+## Verifiche e limiti di questa fase
+
+I test coprono inizializzazione ripetuta, FTS5, FK, log append-only, fixture,
+controlli obbligatori, esiti negativi/incerti, scadenza, fingerprint obsoleto,
+modifiche ai dati, separazione dati simulati/reali, modello di disambiguazione
+e UI Streamlit con accesso di rete bloccato nel test.
+
+Restano da realizzare i parser e gli adattatori delle fonti ufficiali, il crawler,
+le verifiche documentali effettive, il ranking/query parser e l'integrazione dei
+cinque servizi. Non sono presenti raccomandazioni terapeutiche, checkout o una
+dimostrazione di conformità normativa. Le dipendenze hanno intervalli di versione:
+prima della distribuzione concordare e versionare un lockfile riproducibile.
+
+Nell'ambiente iniziale di lavoro il comando `python` puntava a uno stub Windows
+non eseguibile. Per le verifiche è stato predisposto un runtime portabile locale
+Python 3.12.8 in `.runtime/` (ignorato da Git). Se ancora presente, i comandi
+possono essere eseguiti sostituendo `python` con `.\.runtime\python\python.exe`.
+Per lo sviluppo ordinario usare l'ambiente virtuale descritto sopra.

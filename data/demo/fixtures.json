@@ -1,0 +1,30 @@
+{
+  "dataset": "PharmaSafe SYNTHETIC DEMO v1 — NON SONO FARMACI O VENDITORI REALI",
+  "is_simulated": true,
+  "drugs": [
+    {"aic":"000000001","commercial_name":"DemoCalma SIMULATO","dosage":"100 mg","formulation":"compresse","package":"10 compresse","online_sale_allowed":true,"source_url":"https://registro.invalid/demo/drugs","source_retrieved_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"aic":"000000002","commercial_name":"DemoCalma SIMULATO","dosage":"200 mg","formulation":"compresse","package":"20 compresse","online_sale_allowed":true,"source_url":"https://registro.invalid/demo/drugs","source_retrieved_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"aic":"000000003","commercial_name":"DemoRiservato SIMULATO","dosage":"5 mg/ml","formulation":"soluzione","package":"flacone 20 ml","online_sale_allowed":false,"source_url":"https://registro.invalid/demo/drugs","source_retrieved_at":"2026-01-01T00:00:00Z","is_simulated":true}
+  ],
+  "ingredients": [
+    {"drug_aic":"000000001","ingredient":"simulatina","strength":"100 mg"},
+    {"drug_aic":"000000002","ingredient":"simulatina","strength":"200 mg"},
+    {"drug_aic":"000000003","ingredient":"fittizina","strength":"5 mg/ml"}
+  ],
+  "sellers": [
+    {"seller_id":"seller-demo","name":"Farmacia Esempio SIMULATA","domain":"farmacia-demo.invalid","authorization_reference":"DEMO-NON-VALIDO-001","authorized":true,"source_url":"https://registro.invalid/demo/sellers","source_retrieved_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"seller_id":"seller-unknown","name":"Venditore Incompleto SIMULATO","domain":"incompleto.invalid","authorization_reference":null,"authorized":null,"source_url":"https://registro.invalid/demo/sellers","source_retrieved_at":"2026-01-01T00:00:00Z","is_simulated":true}
+  ],
+  "offers": [
+    {"offer_id":"demo-pass","drug_aic":"000000001","seller_id":"seller-demo","url":"https://farmacia-demo.invalid/demo-pass","title":"DemoCalma SIMULATO 100 mg 10 compresse","price_cents":490,"currency":"EUR","available":true,"captured_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"offer_id":"demo-uncertain","drug_aic":"000000001","seller_id":"seller-demo","url":"https://farmacia-demo.invalid/demo-uncertain","title":"Confezione incerta SIMULATA","price_cents":390,"currency":"EUR","available":true,"captured_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"offer_id":"demo-missing","drug_aic":"000000002","seller_id":"seller-unknown","url":"https://incompleto.invalid/demo-missing","title":"Dati incompleti SIMULATI","price_cents":null,"currency":"EUR","available":null,"captured_at":"2026-01-01T00:00:00Z","is_simulated":true},
+    {"offer_id":"demo-ineligible","drug_aic":"000000003","seller_id":"seller-demo","url":"https://farmacia-demo.invalid/demo-ineligible","title":"Vendita online non ammessa SIMULATA","price_cents":990,"currency":"EUR","available":true,"captured_at":"2026-01-01T00:00:00Z","is_simulated":true}
+  ],
+  "check_scenarios": {
+    "demo-pass": {"seller_authorization":"pass","domain_match":"pass","drug_identity":"pass","online_sale_eligibility":"pass","offer_consistency":"pass"},
+    "demo-uncertain": {"seller_authorization":"pass","domain_match":"pass","drug_identity":"uncertain","online_sale_eligibility":"pass","offer_consistency":"pass"},
+    "demo-missing": {"domain_match":"pass"},
+    "demo-ineligible": {"seller_authorization":"pass","domain_match":"pass","drug_identity":"pass","online_sale_eligibility":"fail","offer_consistency":"pass"}
+  }
+}
