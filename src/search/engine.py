@@ -1,0 +1,237 @@
+"""Ricerca locale per confezione e accesso ai risultati pubblicati."""
+
+from collections import Counter
+from dataclasses import dataclass
+from enum import StrEnum
+from datetime import datetime
+
+from rapidfuzz.fuzz import ratio
+
+from src.database import Database, utc_now
+from src.models import REQUIRED_CHECKS, Drug, SearchResult, Seller, VerificationCheck
+
+
+from src.search.query import (
+    FORMS, UNITS, ParsedQuery, concentrations, measures, parse_query, tokens,
+)
+
+
+class SearchState(StrEnum):
+    EXACT_MATCH = "EXACT_MATCH"
+    AMBIGUOUS = "AMBIGUOUS"
+    CONFIRM_MATCH = "CONFIRM_MATCH"
+    NOT_FOUND = "NOT_FOUND"
+    NOT_ELIGIBLE = "NOT_ELIGIBLE"
+    ELIGIBILITY_UNKNOWN = "ELIGIBILITY_UNKNOWN"
+    NO_VERIFIED_OFFERS = "NO_VERIFIED_OFFERS"
+    RESULTS_AVAILABLE = "RESULTS_AVAILABLE"
+
+
+def resolution_state(result: SearchResult) -> SearchState:
+    if result.needs_disambiguation:
+        return SearchState.AMBIGUOUS
+    if result.selected_drug is not None:
+        return SearchState.EXACT_MATCH
+    return SearchState.CONFIRM_MATCH if result.candidates else SearchState.NOT_FOUND
+
+
+def search_state(result: SearchResult) -> SearchState:
+    resolution = resolution_state(result)
+    if resolution != SearchState.EXACT_MATCH:
+        return resolution
+    drug = result.selected_drug
+    if drug.online_sale_allowed is False:
+        return SearchState.NOT_ELIGIBLE
+    if drug.online_sale_allowed is None:
+        return SearchState.ELIGIBILITY_UNKNOWN
+    return SearchState.RESULTS_AVAILABLE if result.offers else SearchState.NO_VERIFIED_OFFERS
+
+
+@dataclass(frozen=True)
+class IndexStats:
+    medicines: int
+    packages: int
+    sellers: int
+    analyzed: int
+    admitted: int
+    excluded: int
+    unverifiable: int
+    covered_packages: int
+    latest_check: str | None
+    reasons: Counter[str]
+
+
+class SearchEngine:
+    """Usare con un database in sola lettura e una transazione per richiesta."""
+
+    def __init__(self, db: Database, *, is_simulated: bool, now: datetime | None = None):
+        self.db = db
+        self.mode = is_simulated
+        self._now = now
+        for table in ("drugs", "sellers", "raw_offers", "verification_log"):
+            if db.connection.execute(
+                f"SELECT 1 FROM {table} WHERE is_simulated != ? LIMIT 1", (self.mode,)
+            ).fetchone():
+                raise ValueError("Il database contiene dati incompatibili con la modalità configurata.")
+
+    @property
+    def now(self) -> datetime:
+        return self._now or utc_now()
+
+    def ingredients(self, aic: str) -> tuple[str, ...]:
+        return tuple(row[0] for row in self.db.connection.execute(
+            "SELECT ingredient FROM drug_ingredients WHERE drug_aic=? ORDER BY ingredient", (aic,)
+        ))
+
+    def _candidates(self, parsed: ParsedQuery) -> tuple[tuple[Drug, ...], bool]:
+        if parsed.invalid_aic or not (parsed.aic or parsed.identity):
+            return (), False
+        if parsed.aic:
+            rows = self.db.connection.execute("SELECT * FROM drugs WHERE aic=?", (parsed.aic,))
+            catalog = [Drug.model_validate(dict(row)) for row in rows]
+            if not parsed.words:
+                return tuple(catalog), False
+        else:
+            catalog = self.db.list_drugs()
+
+        expression = " AND ".join('"' + word + '"' for word in parsed.words)
+        fts = {
+            row["aic"]: index for index, row in enumerate(self.db.connection.execute(
+                "SELECT aic FROM drugs_fts WHERE drugs_fts MATCH ? ORDER BY rank, aic",
+                (expression,),
+            ))
+        }
+        ingredients = {}
+        for row in self.db.connection.execute("SELECT drug_aic, ingredient FROM drug_ingredients"):
+            ingredients.setdefault(row["drug_aic"], []).append(tokens(row["ingredient"]))
+        matches, fuzzy = [], []
+        requested = set(parsed.words)
+        for drug in catalog:
+            name = tokens(drug.commercial_name)
+            names = [name]
+            if drug.is_simulated:
+                names.append(tuple(word for word in name if word != "simulato"))
+            active = ingredients.get(drug.aic, ())
+            identities = [*names, *active]
+            dosage, form, package = map(tokens, (drug.dosage, drug.formulation, drug.package))
+            qualifiers = set(dosage) | set(form) | set(package)
+            if (not parsed.strengths_or_volumes <= (measures(dosage, UNITS) | measures(package, UNITS))
+                    or not parsed.package_size <= measures(package, FORMS)
+                    or not parsed.pharmaceutical_form <= qualifiers
+                    or not parsed.concentrations <= concentrations(drug.dosage)):
+                continue
+            remaining = tuple(word for word in parsed.words if word not in qualifiers)
+            if requested <= qualifiers.union(*identities) or drug.aic in fts:
+                priority = 0 if remaining in names else 1 if remaining in active else 2
+                matches.append((priority, fts.get(drug.aic, len(fts)), drug.aic, drug))
+                continue
+
+            if parsed.aic or any(word[0].isdigit() or word in UNITS | FORMS for word in remaining):
+                continue
+            needle = " ".join(remaining)
+            if len(needle) >= 4:
+                score = max(ratio(needle, " ".join(identity)) for identity in identities)
+                if score >= 82:
+                    fuzzy.append((score, drug))
+        if matches:
+            return tuple(match[-1] for match in sorted(matches)), False
+        fuzzy.sort(key=lambda item: (-item[0], item[1].aic))
+        return tuple(drug for score, drug in fuzzy if score >= fuzzy[0][0] - 4), bool(fuzzy)
+
+    def search(self, query: str, *, selected_aic: str | None = None) -> SearchResult:
+        query = query.strip() or "Ricerca vuota"
+        candidates, approximate = self._candidates(parse_query(query)) if len(query) <= 160 else ((), False)
+        selected = next((drug for drug in candidates if drug.aic == selected_aic), None)
+        if selected is None:
+            if len(candidates) != 1 or approximate:
+                return SearchResult(query=query, candidates=candidates, needs_disambiguation=len(candidates) > 1)
+            selected = candidates[0]
+        offers = ()
+        if selected.online_sale_allowed is True:
+            offers = tuple(sorted(self.db.read_verified_offers(selected.aic, now=self.now),
+                                  key=lambda item: (item.offer.seller_id, item.offer.offer_id)))
+        return SearchResult(query=query, candidates=candidates, selected_drug=selected, offers=offers)
+
+    def latest_index_update(self) -> str | None:
+        return self.db.connection.execute("SELECT max(verified_at) FROM verified_index").fetchone()[0]
+
+    def examples(self) -> tuple[str, ...]:
+        rows = self.db.connection.execute(
+            "SELECT DISTINCT commercial_name FROM drugs ORDER BY commercial_name LIMIT 3"
+        )
+        names = [row[0].removesuffix(" SIMULATO") if self.mode else row[0] for row in rows]
+        return tuple(names)
+
+    def seller(self, seller_id: str) -> Seller:
+        row = self.db.connection.execute(
+            "SELECT * FROM sellers WHERE seller_id=? AND is_simulated=?", (seller_id, self.mode)
+        ).fetchone()
+        return Seller.model_validate(dict(row))
+
+    def evidence(self, drug_aic: str, offer_id: str) -> tuple[VerificationCheck, ...]:
+        """Espone gli esiti dello snapshot pubblicato e ancora valido."""
+        offer = next(
+            (offer for offer in self.db.read_verified_offers(drug_aic, now=self.now)
+             if offer.offer.offer_id == offer_id),
+            None,
+        )
+        if offer is None:
+            return ()
+        rows = self.db.connection.execute("""
+            SELECT v.* FROM verification_log v JOIN (
+                SELECT max(id) AS latest FROM verification_log
+                WHERE offer_id=? GROUP BY check_name
+            ) x ON v.id=x.latest
+            WHERE v.subject_hash=? AND v.is_simulated=?
+            ORDER BY v.check_name
+        """, (offer_id, offer.subject_hash, self.mode))
+        return tuple(
+            VerificationCheck.model_validate({key: row[key] for key in row.keys() if key != "id"})
+            for row in rows
+        )
+
+    def index_counts(self) -> tuple[int, int, int]:
+        stats = self.index_stats()
+        return stats.analyzed, stats.admitted, stats.excluded
+
+    def index_stats(self) -> IndexStats:
+        now = self.now
+        connection = self.db.connection
+        medicines, packages = connection.execute(
+            "SELECT count(DISTINCT commercial_name), count(*) FROM drugs"
+        ).fetchone()
+        aics = connection.execute(
+            "SELECT DISTINCT r.drug_aic FROM verified_index v JOIN raw_offers r USING(offer_id)"
+        ).fetchall()
+        offers = [offer.offer for row in aics
+                  for offer in self.db.read_verified_offers(row[0], now=now)]
+        admitted = {offer.offer_id for offer in offers}
+        latest = {}
+        last_check = None
+        for row in connection.execute(
+            "SELECT offer_id, status, checked_at, valid_until FROM verification_log "
+            "WHERE id IN (SELECT max(id) FROM verification_log GROUP BY offer_id, check_name)"
+        ):
+            latest.setdefault(row["offer_id"], []).append(row)
+            last_check = max(last_check or row["checked_at"], row["checked_at"])
+        reasons = Counter()
+        for offer_id, checks in latest.items():
+            if offer_id in admitted:
+                continue
+            statuses = {check["status"] for check in checks}
+            if "fail" in statuses:
+                reasons["Controllo negativo"] += 1
+            elif "uncertain" in statuses or len(checks) < len(REQUIRED_CHECKS):
+                reasons["Esiti incerti o incompleti"] += 1
+            elif any(not datetime.fromisoformat(check["checked_at"]) <= now
+                     < datetime.fromisoformat(check["valid_until"]) for check in checks):
+                reasons["Controlli fuori validità"] += 1
+            else:
+                reasons["Offerta fuori indice"] += 1
+        pending = connection.execute("SELECT count(*) FROM raw_offers").fetchone()[0] - len(latest)
+        return IndexStats(
+            medicines, packages, len({offer.seller_id for offer in offers}), len(latest),
+            len(admitted), len(latest) - len(admitted),
+            reasons["Esiti incerti o incompleti"] + pending,
+            len({offer.drug_aic for offer in offers}), last_check, reasons,
+        )
